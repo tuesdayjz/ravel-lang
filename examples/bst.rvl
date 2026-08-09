@@ -1,0 +1,71 @@
+data Tree = Empty | Node
+data Option = None | Some
+data List = Nil | Cons
+data Ord = LT | EQ | GT
+
+def compare(0, 0)             = EQ
+def compare(0, succ(_))       = LT
+def compare(succ(_), 0)       = GT
+def compare(succ(a), succ(b)) = compare(a, b)
+
+def insert(Empty, value) = Node(value, Empty, Empty)
+def insert(Node(v, left, right), value) =
+  dup value as val_cmp, val_keep in
+  dup v     as v_cmp,   v_keep   in
+  let ord = compare(val_cmp, v_cmp) in
+  insert_ord(ord, v_keep, left, right, val_keep)
+
+def insert_ord(LT, v, left, right, value) = Node(v, insert(left, value), right)
+def insert_ord(EQ, v, left, right, value) = drop value in Node(v, left, right)
+def insert_ord(GT, v, left, right, value) = Node(v, left, insert(right, value))
+
+def lookup(Empty, _)                      = None
+def lookup(Node(v, left, right), query)   =
+  dup query as q_cmp, q_keep in
+  dup v     as v_cmp, v_keep  in
+  let ord = compare(q_cmp, v_cmp) in
+  lookup_ord(ord, v_keep, left, right, q_keep)
+
+def lookup_ord(EQ, v, left, right, _)     = drop left in drop right in Some(v)
+def lookup_ord(LT, _, left, right, query) = drop right in lookup(left, query)
+def lookup_ord(GT, _, left, right, query) = drop left  in lookup(right, query)
+
+def to_list(Empty)                = Nil
+def to_list(Node(v, left, right)) =
+  let ls = to_list(left) in
+  let rs = to_list(right) in
+  append(ls, Cons(v, rs))
+
+def append(Nil, ys)         = ys
+def append(Cons(x, xs), ys) = Cons(x, append(xs, ys))
+
+def fold(Nil, acc, _f)        = acc
+def fold(Cons(x, xs), acc, f) =
+  dup f as f1, f2 in
+  let new_acc = f1(acc, x) in
+  fold(xs, new_acc, f2)
+
+def list_sum(lst) = fold(lst, 0, fun(acc, x) = add(acc, x))
+
+def map(Nil, _f)        = Nil
+def map(Cons(x, xs), f) =
+  dup f as f1, f2 in
+  Cons(f1(x), map(xs, f2))
+
+def even(0)       = succ(0)
+def even(succ(n)) = odd(n)
+
+def odd(0)       = 0
+def odd(succ(n)) = even(n)
+
+def build(Nil, tree)         = tree
+def build(Cons(x, xs), tree) = build(xs, insert(tree, x))
+
+let raw    = Cons(5, Cons(3, Cons(7, Cons(1, Cons(4, Cons(6, Cons(8, Nil))))))) in
+let bst    = build(raw, Empty) in
+let sorted = to_list(bst) in
+let total  = list_sum(sorted) in
+dup total as t1, t2 in
+let is_even = even(t1) in
+let doubled = add(t2, t2) in
+add(doubled, is_even)

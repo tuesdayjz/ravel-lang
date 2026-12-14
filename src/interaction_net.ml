@@ -245,11 +245,23 @@ let step ~rules ~pick net =
           in
           Some (rule ifc1 ifc2 net, fired))
 
-let run ~rules ~pick net =
+(* [run ?max_steps ~rules ~pick net] reduces the net to a normal form. When
+   [max_steps] is given, [Ravel_error.Runtime_error] is raised if another
+   interaction would be needed after that many steps have fired. *)
+let run ?max_steps ~rules ~pick net =
+  let steps = ref 0 in
   let rec loop net log =
     match step ~rules ~pick net with
     | None -> (net, List.rev log)
-    | Some (net', fired) -> loop net' (fired :: log)
+    | Some (net', fired) ->
+        incr steps;
+        (match max_steps with
+        | Some limit when !steps >= limit ->
+            Ravel_error.runtime_error
+              (Printf.sprintf
+                 "step limit exceeded: reduction needs more than %d interaction(s)"
+                 limit)
+        | _ -> loop net' (fired :: log))
   in
   loop net []
 

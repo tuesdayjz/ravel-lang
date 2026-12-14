@@ -2,7 +2,7 @@
 
 (executable
  (name test_main)
- (modules test_support test_parse test_eval test_error test_main)
+ (modules test_support test_parse test_eval test_error test_typecheck test_main)
  (libraries ravel_lib))
 
 (rule

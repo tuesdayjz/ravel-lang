@@ -9,6 +9,8 @@
   lexer
   parser
   compiler
+  types
+  type_checker
   driver
   cli))
 

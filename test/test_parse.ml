@@ -8,6 +8,7 @@ let run () =
           Ast.type_definitions = [];
           definitions = [];
           main = Ast.Apply (Ast.Var "add", [ Ast.Int 2; Ast.Int 3 ]);
+          main_pos = Test_support.dummy_pos;
         }
       in
       Test_support.assert_program_equal "parse_expression_only_program" expected actual);
@@ -25,6 +26,7 @@ let run () =
                 Ast.name = "plus";
                 patterns = [ Ast.PZero; Ast.PVar "y" ];
                 body = Ast.Var "y";
+                pos = Test_support.dummy_pos;
               };
               {
                 Ast.name = "plus";
@@ -32,9 +34,11 @@ let run () =
                 body =
                   Ast.Succ
                     (Ast.Apply (Ast.Var "plus", [ Ast.Var "x"; Ast.Var "y" ]));
+                pos = Test_support.dummy_pos;
               };
             ];
           main = Ast.Apply (Ast.Var "plus", [ Ast.Int 2; Ast.Int 3 ]);
+          main_pos = Test_support.dummy_pos;
         }
       in
       Test_support.assert_program_equal "parse_function_definition_program" expected actual);
@@ -48,6 +52,7 @@ let run () =
           Ast.type_definitions = [];
           definitions = [];
           main = Ast.Let ("x", Ast.Int 2, Ast.Drop (Ast.Var "x", Ast.Int 0));
+          main_pos = Test_support.dummy_pos;
         }
       in
       Test_support.assert_program_equal "parse_comments_and_whitespace" expected actual);
@@ -70,11 +75,13 @@ let run () =
                     Ast.PVar "fallback";
                   ];
                 body = Ast.Var "x";
+                pos = Test_support.dummy_pos;
               };
               {
                 Ast.name = "head_or";
                 patterns = [ Ast.PConstr ("Nil", []); Ast.PVar "fallback" ];
                 body = Ast.Var "fallback";
+                pos = Test_support.dummy_pos;
               };
             ];
           main =
@@ -85,6 +92,7 @@ let run () =
                     ("Cons", [ Ast.Succ (Ast.Int 0); Ast.Constr ("Nil", []) ]);
                   Ast.Int 0;
                 ] );
+          main_pos = Test_support.dummy_pos;
         }
       in
       Test_support.assert_program_equal "parse_nested_constructor_patterns"
@@ -103,6 +111,7 @@ let run () =
             ];
           definitions = [];
           main = Ast.Constr ("Some", [ Ast.Constr ("Nil", []) ]);
+          main_pos = Test_support.dummy_pos;
         }
       in
       Test_support.assert_program_equal "parse_data_declarations" expected actual);
@@ -126,9 +135,24 @@ let run () =
                       Ast.Lambda ([ "n" ], Ast.Succ (Ast.Var "n"));
                       Ast.Int 4;
                     ] ) );
+          main_pos = Test_support.dummy_pos;
         }
       in
       Test_support.assert_program_equal "parse_lambda_application" expected actual);
+
+  Test_support.run_test "parse_records_positions" (fun () ->
+      let program = Parser.parse "def f(0) = 0\n\nf(0)" in
+      (match program.Ast.definitions with
+      | [ d ] ->
+          Test_support.assert_position_equal "definition position"
+            { Ravel_error.line = 1; column = 1 }
+            d.Ast.pos
+      | defs ->
+          Test_support.failf "parse_records_positions: expected 1 definition, got %d"
+            (List.length defs));
+      Test_support.assert_position_equal "main position"
+        { Ravel_error.line = 3; column = 1 }
+        program.Ast.main_pos);
 
   Test_support.run_test "parse_error" (fun () ->
       Test_support.expect_parse_error "parse_error" (fun () ->

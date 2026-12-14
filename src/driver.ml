@@ -7,6 +7,9 @@ type run_result = {
   root : int;
   log : (string * string) list;
   value : Interaction_net.value;
+  types : (string * string) list;
+      (** Inferred signature of each top-level function, in declaration order.
+          Empty when type checking was disabled. *)
 }
 
 let parse_string source = Parser.parse source
@@ -32,27 +35,31 @@ let initialize_random = function
   | Some seed -> Random.init seed
   | None -> Random.self_init ()
 
-let run_program ?(strategy = First) ?seed program =
+(* [type_check] runs the static type checker before compilation (set to
+   [false] to bypass it); [max_steps] caps the number of interactions the
+   reducer may fire. *)
+let run_program ?(type_check = true) ?max_steps ?(strategy = First) ?seed program =
   initialize_random seed;
+  let types = if type_check then Type_checker.check program else [] in
   let compiled = Compiler.compile program in
   let initial_net = compiled.net in
   let final_net, log =
-    Interaction_net.run ~rules:compiled.rules
+    Interaction_net.run ?max_steps ~rules:compiled.rules
       ~pick:(pick_for_strategy strategy) initial_net
   in
   let value =
     Interaction_net.readback_value final_net
       (Interaction_net.observe_root compiled.root final_net)
   in
-  { program; initial_net; final_net; root = compiled.root; log; value }
+  { program; initial_net; final_net; root = compiled.root; log; value; types }
 
-let run_string ?strategy ?seed source =
+let run_string ?type_check ?max_steps ?strategy ?seed source =
   let program = parse_string source in
-  run_program ?strategy ?seed program
+  run_program ?type_check ?max_steps ?strategy ?seed program
 
-let run_file ?strategy ?seed path =
+let run_file ?type_check ?max_steps ?strategy ?seed path =
   let program = parse_file path in
-  run_program ?strategy ?seed program
+  run_program ?type_check ?max_steps ?strategy ?seed program
 
 let step_count result = List.length result.log
 let trace result = Interaction_net.show_log result.log

@@ -10,7 +10,7 @@ let run () =
 
   Test_support.run_test "undefined_function_error" (fun () ->
       Test_support.expect_compile_error "undefined_function_error"
-        "undefined function 'foo'"
+        "type error at line 1, column 1: undefined function 'foo'"
         (fun () -> Driver.run_file (cases_dir ^ "/undefined_function.rvl")));
 
   Test_support.run_test "non_exhaustive_function_error" (fun () ->
@@ -25,6 +25,14 @@ let run () =
           Driver.run_file (cases_dir ^ "/non_exhaustive_declared_data.rvl")));
 
   Test_support.run_test "mixed_data_families_error" (fun () ->
+      (* The type checker runs first and reports the same confusion as an
+         argument type mismatch; the compiler's dedicated message is what
+         surfaces when type checking is bypassed. *)
       Test_support.expect_compile_error "mixed_data_families_error"
+        "type error at line 6, column 1: function 'classify', argument 1: type mismatch: Option is not compatible with List"
+        (fun () -> Driver.run_file (cases_dir ^ "/mixed_data_families.rvl"));
+      Test_support.expect_compile_error "mixed_data_families_error_unchecked"
         "function 'classify' mixes constructors from different data types in one pattern column: List, Option"
-        (fun () -> Driver.run_file (cases_dir ^ "/mixed_data_families.rvl")))
+        (fun () ->
+          Driver.run_file ~type_check:false
+            (cases_dir ^ "/mixed_data_families.rvl")))

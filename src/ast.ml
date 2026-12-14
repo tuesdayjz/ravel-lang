@@ -26,12 +26,17 @@ type definition = {
   name : string;
   patterns : pattern list;
   body : expr;
+  pos : Ravel_error.position;
+      (** Source position of the definition head, used to locate diagnostics
+          that arise while type-checking its clauses. *)
 }
 
 type program = {
   type_definitions : type_definition list;
   definitions : definition list;
   main : expr;
+  main_pos : Ravel_error.position;
+      (** Source position of the top-level expression. *)
 }
 
 let app_to_string item_to_string name items =

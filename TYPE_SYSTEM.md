@@ -1,0 +1,84 @@
+# Ravel's type system
+
+Ravel runs a Hindley–Milner (Algorithm W) type checker on the parsed program
+_before_ closure conversion and interaction-net compilation. The checker lives
+in `src/type_checker.ml`; the type representation and unifier live in the
+AST-independent `src/types.ml`.
+
+## Types
+
+| Type | Meaning |
+| --- | --- |
+| `Nat` | Built-in unary naturals (`Z`/`S`, written `0`/`succ(...)`) |
+| `TAdt name` | Nominal, non-parametric `data` family |
+| `TArrow(args, result)` | Multi-argument function: Ravel supplies all arguments at once |
+| `TDyn` | Unchecked escape hatch (undeclared constructor families) |
+| `TVar` | Mutable unification variable |
+
+Schemes (`forall a b. ty`) are used for let-bound and top-level bindings.
+Instantiation replaces quantified variables with fresh ones; generalization
+quantifies variables that are free in the binding but not in the environment.
+
+## Constructors
+
+The checker reuses `Compiler.collect_program_constructors` and
+`Compiler.build_constructor_families`, so it sees the same constructors and
+families as the backend:
+
+- `Z : Nat`, `S : (Nat) -> Nat`;
+- constructors declared in a `data` block return that family's `TAdt`;
+- undeclared constructors return `TDyn`, which unifies with anything and never
+  binds the variable on the other side. Field types are shared globally per
+  constructor, making declared families monomorphic, as in the compiler's
+  existing arity checks.
+
+## Bindings and recursion
+
+Top-level functions are grouped by name regardless of declaration order (the
+interaction-net backend is order-independent too). Each group member gets a
+fresh monomorphic placeholder; all clauses of all members are checked against
+those placeholders; then each placeholder is generalized. This is the usual
+treatment of a mutually recursive `let rec ... and ...` group.
+
+Inside expressions:
+
+- `let` generalizes with respect to the environment (let-polymorphism);
+- lambda parameters, `dup` binders, and pattern binders are monomorphic;
+- `dup` gives both names the same type; `drop` only checks its value;
+- `add` is built in and requires two `Nat` arguments;
+- pattern matching unifies each pattern with the corresponding parameter type
+  and rejects duplicate parameter names.
+
+There is no linear-usage typing: using a variable zero, one, or many times is
+always allowed, because the compiler inserts `Era`, wires, or `Dup` trees from
+the use count.
+
+## Diagnostics and tooling
+
+Type errors are reported as compile errors with the position of the definition
+or top-level expression being checked, for example:
+
+```text
+example.rvl:6:1: parse error: expected ',' or ')' in function pattern list
+1 | def f(0 = 0
+            ^
+
+example.rvl: type error at line 3, column 1: in function 'f': parameter 'x' is bound more than once
+```
+
+CLI flags:
+
+- `ravel --check FILE.rvl` — parse and type-check only;
+- `ravel --dump-types FILE.rvl` — print inferred signatures (e.g. `id : forall a. (a) -> a`) and stop;
+- `ravel --no-type-check FILE.rvl` — bypass the checker and use the backend's
+  own arity/name checks only.
+
+## Known limitations
+
+- Positions are recorded per definition and per top-level expression, not per
+  sub-expression.
+- Mutually recursive functions are effectively monomorphic: generalization
+  treats variables reachable from other group members as ambient.
+- No local type annotations, type classes, or polymorphic `data` parameters.
+- `TDyn` makes undeclared constructor families entirely unchecked (this keeps
+  existing programs valid; declaring a `data` block opts into full checking).

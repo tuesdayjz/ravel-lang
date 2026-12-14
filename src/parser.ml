@@ -251,6 +251,7 @@ let parse_type_definition st =
   { Ast.type_name; constructors = parse_constructors [ first ] }
 
 let parse_definition st =
+  let pos = current_pos st in
   expect st (function Token.TDef -> true | _ -> false) "expected 'def'";
   let name = expect_ident st "expected function name after 'def'" in
   expect st (function Token.TLParen -> true | _ -> false)
@@ -267,7 +268,7 @@ let parse_definition st =
   expect st (function Token.TEqual -> true | _ -> false)
     "expected '=' after function head";
   let body = parse_expr st in
-  { Ast.name; patterns; body }
+  { Ast.name; patterns; body; pos }
 
 let parse source =
   let tokens = Lexer.tokenize source |> Array.of_list in
@@ -288,7 +289,8 @@ let parse source =
     | _ -> List.rev acc
   in
   let definitions = parse_defs [] in
+  let main_pos = current_pos st in
   let main = parse_expr st in
   match current_kind st with
-  | Token.TEOF -> { Ast.type_definitions; definitions; main }
+  | Token.TEOF -> { Ast.type_definitions; definitions; main; main_pos }
   | _ -> Ravel_error.parse_error (current_pos st) "unexpected trailing input"

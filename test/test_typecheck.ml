@@ -1,0 +1,94 @@
+(* Type-checker tests. Sources are inline strings so each case documents the
+   exact program (and, for error cases, the exact position) it exercises. *)
+
+let infer source = Type_checker.check (Parser.parse source)
+
+let run () =
+  Test_support.run_test "typecheck_identity_signature" (fun () ->
+      Test_support.assert_signatures "typecheck_identity_signature"
+        [ ("id", "forall a. (a) -> a") ]
+        (infer "def id(x) = x\n\nid(0)"));
+
+  Test_support.run_test "typecheck_multi_clause_nat_function" (fun () ->
+      Test_support.assert_signatures "typecheck_multi_clause_nat_function"
+        [ ("plus", "(Nat, Nat) -> Nat") ]
+        (infer
+           "def plus(0, y) = y\n\ndef plus(succ(x), y) = succ(plus(x, y))\n\nplus(1, 2)"));
+
+  Test_support.run_test "typecheck_mutual_recursion" (fun () ->
+      Test_support.assert_signatures "typecheck_mutual_recursion"
+        [ ("even", "(Nat) -> Nat"); ("odd", "(Nat) -> Nat") ]
+        (infer
+           "def even(0) = succ(0)\n\ndef even(succ(n)) = odd(n)\n\ndef odd(0) = 0\n\ndef odd(succ(n)) = even(n)\n\neven(4)"));
+
+  Test_support.run_test "typecheck_polymorphic_let" (fun () ->
+      Test_support.assert_signatures "typecheck_polymorphic_let" []
+        (infer "let id = fun(x) = x in id(0)"));
+
+  Test_support.run_test "typecheck_undeclared_constructor_is_dynamic" (fun () ->
+      (* [TDyn] never binds the other side of a unification, so the return
+         slot of [wrap] stays free and generalizes to a fresh variable. *)
+      Test_support.assert_signatures "typecheck_undeclared_constructor_is_dynamic"
+        [ ("wrap", "forall a b. (a) -> b") ]
+        (infer "def wrap(x) = Pair(x, 0)\n\nwrap(1)"));
+
+  Test_support.run_test "typecheck_declared_data_family" (fun () ->
+      Test_support.assert_signatures "typecheck_declared_data_family"
+        [ ("get", "(Option) -> Nat") ]
+        (infer
+           "data Option = None | Some\n\ndef get(Some(x)) = x\n\ndef get(None) = 0\n\nget(None)"));
+
+  Test_support.run_test "typecheck_undefined_variable" (fun () ->
+      Test_support.expect_compile_error "typecheck_undefined_variable"
+        "type error at line 1, column 1: undefined variable 'x'"
+        (fun () -> ignore (infer "x")));
+
+  Test_support.run_test "typecheck_undefined_function" (fun () ->
+      Test_support.expect_compile_error "typecheck_undefined_function"
+        "type error at line 1, column 1: undefined function 'foo'"
+        (fun () -> ignore (infer "foo(0)")));
+
+  Test_support.run_test "typecheck_inconsistent_arities" (fun () ->
+      Test_support.expect_compile_error "typecheck_inconsistent_arities"
+        "type error at line 3, column 1: function 'g' is defined with inconsistent arities (1 vs 2)"
+        (fun () -> ignore (infer "def g(0) = 0\n\ndef g(0, 0) = 0\n\ng(0)")));
+
+  Test_support.run_test "typecheck_duplicate_pattern_binder" (fun () ->
+      Test_support.expect_compile_error "typecheck_duplicate_pattern_binder"
+        "type error at line 1, column 1: in function 'd': parameter 'x' is bound more than once"
+        (fun () -> ignore (infer "def d(x, x) = x\n\nd(0, 0)")));
+
+  Test_support.run_test "typecheck_application_arity_mismatch" (fun () ->
+      Test_support.expect_compile_error_contains
+        "typecheck_application_arity_mismatch" "argument count mismatch"
+        (fun () -> ignore (infer "def f(x) = x\n\nf(1, 2)")));
+
+  Test_support.run_test "typecheck_error_inside_definition_body" (fun () ->
+      Test_support.expect_compile_error_contains
+        "typecheck_error_inside_definition_body" "'add' second argument"
+        (fun () -> ignore (infer "def f(x) = add(x, fun(y) = y)\n\nf(0)")));
+
+  Test_support.run_test "typecheck_run_result_carries_signatures" (fun () ->
+      let result = Driver.run_string "def id(x) = x\n\nid(0)" in
+      Test_support.assert_signatures "typecheck_run_result_carries_signatures"
+        [ ("id", "forall a. (a) -> a") ]
+        result.Driver.types);
+
+  Test_support.run_test "type_check_can_be_disabled" (fun () ->
+      (* [add(1, fun(x) = x)] is a type error, but the compiler itself is
+         happy with it: with checking disabled the program runs, the stuck
+         [Add] interaction is simply never reached by readback. *)
+      let source = "def f(a, b) = a\n\nf(0, add(1, fun(y) = y))" in
+      Test_support.expect_compile_error_contains
+        "type_check_can_be_disabled (enabled)" "'add' second argument"
+        (fun () -> Driver.run_string source);
+      let result = Driver.run_string ~type_check:false source in
+      Test_support.assert_nat_value_equal "type_check_can_be_disabled (disabled)" 0
+        result.Driver.value);
+
+  Test_support.run_test "max_steps_limit" (fun () ->
+      Test_support.expect_runtime_error "max_steps_limit" "step limit exceeded"
+        (fun () -> Driver.run_string ~max_steps:1 "add(1, 2)");
+      let result = Driver.run_string ~max_steps:10000 "add(1, 2)" in
+      Test_support.assert_nat_value_equal "max_steps_limit (within budget)" 3
+        result.Driver.value)

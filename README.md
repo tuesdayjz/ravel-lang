@@ -8,6 +8,7 @@ Ravel is a small functional language that compiles to interaction nets.
 - Deep, multi-argument pattern matching
 - First-class named functions, lambdas, and lexical closures
 - Recursive and mutually recursive functions
+- Static Hindley–Milner type inference with polymorphic top-level functions
 - Automatic labeled `Dup` and `Era` insertion
 - Explicit `dup` and `drop` for low-level control
 - Deterministic or random interaction-net reduction
@@ -91,14 +92,20 @@ ravel examples/closures.rvl
 ravel -e "let f = fun(x) = succ(x) in f(4)"
 ```
 
-Useful options:
+Programs are type-checked before evaluation. Useful options:
 
 ```sh
+ravel --check examples/closures.rvl                  # type-check only
+ravel --dump-types examples/closures.rvl             # print inferred signatures
+ravel --no-type-check examples/closures.rvl         # bypass the type checker
+ravel --max-steps 1000 examples/closures.rvl         # bound reduction steps
 ravel --trace examples/closures.rvl
 ravel --dump-ast examples/closures.rvl
 ravel --dump-net examples/closures.rvl
 ravel --strategy random --seed 42 examples/closures.rvl
 ```
+
+See `TYPE_SYSTEM.md` for the inferred types and the checker's current limits.
 
 ## Examples
 

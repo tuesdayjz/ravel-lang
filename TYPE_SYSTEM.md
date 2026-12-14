@@ -5,6 +5,29 @@ _before_ closure conversion and interaction-net compilation. The checker lives
 in `src/type_checker.ml`; the type representation and unifier live in the
 AST-independent `src/types.ml`.
 
+## Known soundness gaps (P1 blockers)
+
+The checker currently accepts programs that later get stuck at runtime;
+these are tracked in `TODO.md` and must be fixed before the language can be
+described as sound:
+
+- **Constructor field variables are generalized.** `data Box = Box` gives the
+  field a single shared variable; `def unbox(Box(x)) = x` currently infers
+  `forall a. Box -> a`, so `add(unbox(Box(fun(y) = y)), 1)` passes `--check`
+  and then fails with `No rule defined for $closure >< Add`. The field
+  variables of declared constructors must be added to the ambient set used by
+  generalization.
+- **Undeclared constructors are `TDyn`.** `add(Foo, 1)` type-checks and gets
+  stuck at runtime. This is intentional today, but the default should become
+  "reject undeclared constructors" (with an opt-out flag if needed).
+- **Exhaustiveness is not checked by `--check`.** Non-exhaustive matches are
+  rejected only by `Compiler.validate_exhaustiveness`, so they pass `--check`
+  and fail during compilation. This check needs to move to the checker.
+- **All top-level functions form one generalization group.** Even unrelated
+  functions unify through shared placeholders (`def a(y) = id(0)` and
+  `def b(y) = id(Nil)` conflict). Grouping must be split into call-graph SCCs,
+  generalized in dependency order.
+
 ## Types
 
 | Type | Meaning |
@@ -30,15 +53,20 @@ families as the backend:
 - undeclared constructors return `TDyn`, which unifies with anything and never
   binds the variable on the other side. Field types are shared globally per
   constructor, making declared families monomorphic, as in the compiler's
-  existing arity checks.
+  existing arity checks. `TDyn` is an unchecked escape hatch, not a sound type
+  (see "Known soundness gaps" above).
 
 ## Bindings and recursion
 
-Top-level functions are grouped by name regardless of declaration order (the
-interaction-net backend is order-independent too). Each group member gets a
-fresh monomorphic placeholder; all clauses of all members are checked against
-those placeholders; then each placeholder is generalized. This is the usual
-treatment of a mutually recursive `let rec ... and ...` group.
+Top-level functions are currently grouped by name regardless of declaration
+order (the interaction-net backend is order-independent too). Each group member
+gets a fresh monomorphic placeholder; all clauses of all members are checked
+against those placeholders; then each placeholder is generalized with the
+other placeholders treated as ambient. This is the usual treatment of a
+mutually recursive `let rec ... and ...` group, but applying it to the whole
+program makes even independent functions monomorphic with respect to each
+other (see "Known soundness gaps"). The plan is to split the call graph into
+SCCs and generalize each SCC after its dependencies.
 
 Inside expressions:
 
@@ -59,11 +87,18 @@ Type errors are reported as compile errors with the position of the definition
 or top-level expression being checked, for example:
 
 ```text
-example.rvl:6:1: parse error: expected ',' or ')' in function pattern list
+$ ravel --check -e 'def f(x, x) = x
+
+f(0, 0)'
+<expr>: type error at line 1, column 1: in function 'f': parameter 'x' is bound more than once
+```
+
+Parse errors carry an exact line/column and a source excerpt instead:
+
+```text
+<expr>:1:9: parse error: expected ',' or ')' in function pattern list
 1 | def f(0 = 0
             ^
-
-example.rvl: type error at line 3, column 1: in function 'f': parameter 'x' is bound more than once
 ```
 
 CLI flags:
@@ -77,8 +112,10 @@ CLI flags:
 
 - Positions are recorded per definition and per top-level expression, not per
   sub-expression.
-- Mutually recursive functions are effectively monomorphic: generalization
-  treats variables reachable from other group members as ambient.
+- Every top-level function is effectively monomorphic with respect to every
+  other: generalization treats all other placeholders as ambient.
 - No local type annotations, type classes, or polymorphic `data` parameters.
 - `TDyn` makes undeclared constructor families entirely unchecked (this keeps
   existing programs valid; declaring a `data` block opts into full checking).
+- Non-exhaustive patterns are only rejected during compilation, not by
+  `--check`.

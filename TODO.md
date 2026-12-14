@@ -34,11 +34,13 @@ Ordered foundations first; do not start later items before earlier ones.
       2.3 s; n=200: 129 s). Maintain a queue/set of active pairs instead, and
       add a performance regression harness. Also investigate `Stack_overflow`
       on `add(100000000, 1)`. This prepares for parallel reduction.
-- [ ] **Formal semantics document**: record the reduction rules, the strict
-      evaluation strategy (`drop loop(0) in 1` does not terminate), and the
-      observed behavior that `Dup`/`Dup` interactions never fire (values flow
-      from the constructor side; closure bodies are re-netted on each
-      application, so this is not optimal reduction). Add a confluence
+- [ ] **Formal semantics document**: record the reduction rules, the current
+      strict evaluation strategy (`drop loop(0) in 1` does not terminate), and
+      the observed behavior that `Dup`/`Dup` interactions never fire (values
+      flow from the constructor side; closure bodies are re-netted on each
+      application, so this is not optimal reduction). The target strategies
+      are tracked as "Optimal reduction" and "Optimal evaluation strategy" in
+      P3. Add a confluence
       regression test: `work_pool.rvl` takes 380 steps under `first` and
       `random` (seeds 1 and 7); interaction nets are strongly confluent up to
       renaming when each symbol pair has at most one rule.
@@ -86,6 +88,21 @@ Ordered foundations first; do not start later items before earlier ones.
 - [ ] **Parallel reduction**: interaction nets are inherently parallel;
       multi-core scheduling would be a differentiator. Builds on the
       active-pair queue from P1.
+- [ ] **Optimal reduction**: make sharing real so reduction matches the
+      interaction-net ideal (Lévy-optimal reduction) instead of duplicating
+      work. Today `Dup`/`Dup` interactions never fire (values always flow from
+      the constructor side) and closure bodies are re-netted at each
+      application, so the same argument is rebuilt rather than shared.
+      Requires proper `Dup` interaction rules and a compiled form that shares
+      closure nets; add tests that compare shared step counts against the
+      current implementation. Depends on the P1 active-pair queue and formal
+      semantics document.
+- [ ] **Optimal evaluation strategy**: move from the current strict strategy,
+      where `drop loop(0) in 1` diverges, to a demand-driven (call-by-need)
+      strategy so discarded computations are never reduced and that program
+      evaluates to `1`. Implement it in the net wiring/compilation, not as a
+      host-language shortcut, and document the resulting strategy in the
+      formal semantics document.
 - [ ] **Richer type system**: partial linear-use checking for `dup`/`drop`,
       row polymorphism, type-class-like resolution for ad-hoc polymorphism
       (`compare` over user data types).

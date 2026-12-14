@@ -27,7 +27,12 @@ reduction step limit) are implemented; everything below is planned work.
 - [ ] **Documentation**: language reference, tutorial, reading `--trace`
       output, `TYPE_SYSTEM.md` companion guides.
 - [ ] **Formatter** (`ravel fmt`) and **LSP** (reuse `--dump-types`),
-      plus editor grammars (tree-sitter / TextMate).
+      plus editor grammars (tree-sitter / TextMate). See `TOOLING_PLAN.md`
+      for the implementation plan.
+- [ ] **Examples gallery**: expand `examples/` with one focused sample per
+      feature (stdlib-style ADTs, closures, pattern matching, `dup`/`drop`,
+      declared families, type signatures) and exercise them as regression
+      fixtures in `test/cases`, not just as demos.
 - [ ] **Debugging aids**: DOT/Graphviz export for `--dump-net`, step-count
       profiling, per-rule firing statistics.
 - [ ] **Release engineering**: keep `CHANGES.md` updated, publish to the opam

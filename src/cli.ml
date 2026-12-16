@@ -9,6 +9,7 @@ type config = {
   dump_ast : bool;
   dump_net : bool;
   no_type_check : bool;
+  allow_undeclared_constructors : bool;
   max_steps : int option;
   strategy : Driver.strategy;
   seed : int option;
@@ -22,6 +23,7 @@ let default_config =
     dump_ast = false;
     dump_net = false;
     no_type_check = false;
+    allow_undeclared_constructors = false;
     max_steps = None;
     strategy = Driver.First;
     seed = None;
@@ -36,6 +38,7 @@ let usage () =
      \  --check           parse and type-check only; no evaluation\n\
      \  --dump-types      print inferred top-level signatures and exit\n\
      \  --no-type-check   skip the static type checker\n\
+     \  --allow-undeclared-constructors  allow constructors not declared in a data block\n\
      \  --max-steps N     abort if reduction needs more than N interactions\n\
      \  --trace           print the result, step count, and interaction trace\n\
      \  --dump-ast        print the parsed AST\n\
@@ -85,6 +88,8 @@ let rec parse_args cfg i =
     | "--check" -> parse_args { cfg with mode = Check } (i + 1)
     | "--dump-types" -> parse_args { cfg with mode = Dump_types } (i + 1)
     | "--no-type-check" -> parse_args { cfg with no_type_check = true } (i + 1)
+    | "--allow-undeclared-constructors" ->
+        parse_args { cfg with allow_undeclared_constructors = true } (i + 1)
     | "--max-steps" ->
         let n = parse_int "--max-steps" (argument "--max-steps" i) in
         if n < 0 then
@@ -120,18 +125,22 @@ let input_label = function
   | Some (File path) -> path
   | Some (Expr _) | None -> "<expr>"
 
-let check_source source = Type_checker.check (Driver.parse_string source)
+let check_source cfg source =
+  Type_checker.check
+    ~allow_undeclared_constructors:cfg.allow_undeclared_constructors
+    (Driver.parse_string source)
 
 let execute cfg source =
   match cfg.mode with
-  | Check -> ignore (check_source source)
+  | Check -> ignore (check_source cfg source)
   | Dump_types ->
       List.iter
         (fun (name, ty) -> Printf.printf "%s : %s\n" name ty)
-        (check_source source)
+        (check_source cfg source)
   | Run ->
       let result =
         Driver.run_string ~type_check:(not cfg.no_type_check)
+          ~allow_undeclared_constructors:cfg.allow_undeclared_constructors
           ?max_steps:cfg.max_steps ~strategy:cfg.strategy ?seed:cfg.seed source
       in
       if cfg.dump_ast then

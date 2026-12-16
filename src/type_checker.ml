@@ -36,6 +36,7 @@
 open Types
 
 module StringMap = Map.Make (String)
+module StringSet = Set.Make (String)
 
 type constructor_info = { ctor_fields : ty list; ctor_result : ty }
 
@@ -61,8 +62,8 @@ let at_pos pos f = try f () with Type_error msg -> type_error_at pos "%s" msg
 
 (* ---- Phase 0: constructor arities and families ------------------------ *)
 
-let build_constructor_table (program : Ast.program) :
-    (string, constructor_info) Hashtbl.t =
+let build_constructor_table ~allow_undeclared_constructors (program : Ast.program)
+    : (string, constructor_info) Hashtbl.t =
   let constructors = Compiler.collect_program_constructors program in
   let families = Compiler.build_constructor_families program.Ast.type_definitions in
   let table = Hashtbl.create 32 in
@@ -71,14 +72,19 @@ let build_constructor_table (program : Ast.program) :
       match name with
       | "Z" -> Hashtbl.replace table name { ctor_fields = []; ctor_result = TNat }
       | "S" -> Hashtbl.replace table name { ctor_fields = [ TNat ]; ctor_result = TNat }
-      | _ ->
-          let result =
-            match Compiler.ConstructorMap.find_opt name families with
-            | Some family -> TAdt family.Compiler.family_name
-            | None -> TDyn
-          in
-          let fields = List.init arity (fun _ -> new_var ()) in
-          Hashtbl.replace table name { ctor_fields = fields; ctor_result = result })
+      | _ -> (
+          match Compiler.ConstructorMap.find_opt name families with
+          | Some family ->
+              let result = TAdt family.Compiler.family_name in
+              let fields = List.init arity (fun _ -> new_var ()) in
+              Hashtbl.replace table name { ctor_fields = fields; ctor_result = result }
+          | None ->
+              if not allow_undeclared_constructors then
+                type_error
+                  "undeclared constructor '%s' (declare it in a 'data' block, or run with --allow-undeclared-constructors)"
+                  name;
+              let fields = List.init arity (fun _ -> new_var ()) in
+              Hashtbl.replace table name { ctor_fields = fields; ctor_result = TDyn }))
     constructors;
   table
 
@@ -265,6 +271,69 @@ let check_clause ctors env0 (group : group_entry) (clause : Ast.definition) =
        with Type_error msg -> type_error "function '%s': %s" group.fn_name msg)
   | _ -> assert false
 
+(* ---- Call-graph SCCs (dependency-ordered generalization) --------------- *)
+
+let rec expr_refs names (expr : Ast.expr) acc =
+  match expr with
+  | Ast.Int _ -> acc
+  | Ast.Var name -> if StringSet.mem name names then StringSet.add name acc else acc
+  | Ast.Succ inner -> expr_refs names inner acc
+  | Ast.Constr (_, args) -> List.fold_left (fun a e -> expr_refs names e a) acc args
+  | Ast.Let (_, value, body) -> expr_refs names body (expr_refs names value acc)
+  | Ast.Dup (value, _, _, body) -> expr_refs names body (expr_refs names value acc)
+  | Ast.Drop (value, body) -> expr_refs names body (expr_refs names value acc)
+  | Ast.Lambda (_, body) -> expr_refs names body acc
+  | Ast.Closure (_, _params, _captures, body) ->
+      expr_refs names body acc
+  | Ast.Apply (callee, args) ->
+      let acc = expr_refs names callee acc in
+      List.fold_left (fun a e -> expr_refs names e a) acc args
+
+let group_refs names (g : group_entry) =
+  List.fold_left
+    (fun acc (cl : Ast.definition) -> expr_refs names cl.Ast.body acc)
+    StringSet.empty g.clauses
+
+let sccs (groups : group_entry list) =
+  let names = List.fold_left (fun s g -> StringSet.add g.fn_name s) StringSet.empty groups in
+  let index = Hashtbl.create 16 in
+  let lowlink = Hashtbl.create 16 in
+  let on_stack = Hashtbl.create 16 in
+  let stack = ref [] in
+  let next = ref 0 in
+  let result = ref [] in
+  let rec strongconnect name =
+    Hashtbl.replace index name !next;
+    Hashtbl.replace lowlink name !next;
+    incr next;
+    stack := name :: !stack;
+    Hashtbl.replace on_stack name true;
+    let g = List.find (fun g -> g.fn_name = name) groups in
+    StringSet.iter
+      (fun dep ->
+        if not (Hashtbl.mem index dep) then (
+          strongconnect dep;
+          Hashtbl.replace lowlink name
+            (min (Hashtbl.find lowlink name) (Hashtbl.find lowlink dep)))
+        else if Hashtbl.find_opt on_stack dep = Some true then
+          Hashtbl.replace lowlink name
+            (min (Hashtbl.find lowlink name) (Hashtbl.find index dep)))
+      (group_refs names g);
+    if Hashtbl.find lowlink name = Hashtbl.find index name then (
+      let rec pop acc =
+        match !stack with
+        | [] -> acc
+        | w :: rest ->
+            stack := rest;
+            Hashtbl.replace on_stack w false;
+            let acc = w :: acc in
+            if w = name then acc else pop acc
+      in
+      result := pop [] :: !result)
+  in
+  List.iter (fun g -> if not (Hashtbl.mem index g.fn_name) then strongconnect g.fn_name) groups;
+  List.rev !result
+
 (* ---- Top-level entry point ------------------------------------------------ *)
 
 (** Type-checks [program]. Raises [Ravel_error.Compile_error] (for
@@ -272,38 +341,93 @@ let check_clause ctors env0 (group : group_entry) (clause : Ast.definition) =
     program does not type-check. On success, returns the inferred,
     generalized type of every top-level function, in declaration order --
     handy for tooling (see `ravel --dump-types`). *)
-let check (program : Ast.program) : (string * string) list =
+let check ?(allow_undeclared_constructors = false) (program : Ast.program) :
+    (string * string) list =
   try
-    let ctors = build_constructor_table program in
+    let ctors = build_constructor_table ~allow_undeclared_constructors program in
     let groups = build_groups program.Ast.definitions in
-    let env0 =
-      List.fold_left
-        (fun env (g : group_entry) -> bind_mono g.fn_name g.fn_ty env)
-        StringMap.empty groups
+    let group_by_name =
+      List.fold_left (fun m g -> StringMap.add g.fn_name g m) StringMap.empty groups
     in
-    List.iter
-      (fun (g : group_entry) ->
-        List.iter
-          (fun (clause : Ast.definition) ->
-            at_pos clause.Ast.pos (fun () -> check_clause ctors env0 g clause))
-          g.clauses)
-      groups;
-    let all_placeholder_tys = List.map (fun (g : group_entry) -> g.fn_ty) groups in
-    let env_final, signatures =
+    (* Generalize by call-graph SCC in dependency order (callees before
+       callers). Each SCC is checked with previous SCCs already generalized and
+       the current/pending SCCs still monomorphic, then generalized. This makes
+       independent functions polymorphic relative to each other while keeping
+       mutual recursion monomorphic within an SCC.
+
+       Field types of declared constructors are shared globally (see
+       [build_constructor_table]). Their current free-variable representatives
+       must not be generalized, or a value can be smuggled through a
+       constructor at one type and observed at another. Recompute after each
+       SCC check because unification may link a field var to a fresh var. *)
+    let field_vars () =
+      Hashtbl.fold
+        (fun _ info acc ->
+          if info.ctor_result = TDyn then acc
+          else
+            List.fold_left (fun a t -> IntSet.union a (free_vars t)) acc
+              info.ctor_fields)
+        ctors IntSet.empty
+    in
+    let components = sccs groups in
+    let env_final, _ =
       List.fold_left
-        (fun (env, signatures) (g : group_entry) ->
-          let ambient =
-            List.fold_left
-              (fun acc t ->
-                if t == g.fn_ty then acc else IntSet.union acc (free_vars t))
-              IntSet.empty all_placeholder_tys
+        (fun (env, pending) comp_names ->
+          let comp = List.map (fun n -> StringMap.find n group_by_name) comp_names in
+          let comp_set =
+            List.fold_left (fun s g -> StringSet.add g.fn_name s) StringSet.empty comp
           in
-          let scheme = generalize ambient g.fn_ty in
-          ( StringMap.add g.fn_name scheme env,
-            (g.fn_name, scheme_to_string scheme) :: signatures ))
-        (StringMap.empty, []) groups
+          let env_check =
+            List.fold_left
+              (fun e g -> if StringMap.mem g.fn_name e then e else bind_mono g.fn_name g.fn_ty e)
+              env groups
+          in
+          List.iter
+            (fun (g : group_entry) ->
+              List.iter
+                (fun (clause : Ast.definition) ->
+                  at_pos clause.Ast.pos (fun () -> check_clause ctors env_check g clause))
+                g.clauses)
+            comp;
+          let pending =
+            List.filter (fun g -> not (StringSet.mem g.fn_name comp_set)) pending
+          in
+          (* Keep mutual-recursion SCC members monomorphic relative to each
+             other by treating vars that appear in other SCC members as
+             ambient for a given member. Single-function SCCs (including
+             self-recursive ones) still generalize normally. *)
+          let comp_ambient =
+            List.fold_left
+              (fun acc g -> IntSet.union acc (free_vars g.fn_ty))
+              (IntSet.union (field_vars ()) (env_free_vars env))
+              pending
+          in
+          let env =
+            List.fold_left
+              (fun env g ->
+                let ambient =
+                  List.fold_left
+                    (fun acc other ->
+                      if other.fn_name = g.fn_name then acc
+                      else IntSet.union acc (free_vars other.fn_ty))
+                    comp_ambient comp
+                in
+                StringMap.add g.fn_name (generalize ambient g.fn_ty) env)
+              env comp
+          in
+          (env, pending))
+        (StringMap.empty, groups) components
+    in
+    let signatures =
+      List.map
+        (fun (g : group_entry) ->
+          (g.fn_name, scheme_to_string (StringMap.find g.fn_name env_final)))
+        groups
     in
     at_pos program.Ast.main_pos (fun () ->
         ignore (infer_expr ctors env_final program.Ast.main));
-    List.rev signatures
+    (* Exhaustiveness is a compile-time error in the backend but it should also
+       be caught by [--check]; reuse the compiler's decision-tree check. *)
+    Compiler.check_exhaustiveness program;
+    signatures
   with Type_error msg -> Ravel_error.compile_error ("type error: " ^ msg)

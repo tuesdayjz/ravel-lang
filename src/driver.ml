@@ -36,11 +36,16 @@ let initialize_random = function
   | None -> Random.self_init ()
 
 (* [type_check] runs the static type checker before compilation (set to
-   [false] to bypass it); [max_steps] caps the number of interactions the
-   reducer may fire. *)
-let run_program ?(type_check = true) ?max_steps ?(strategy = First) ?seed program =
+   [false] to bypass it). [allow_undeclared_constructors] keeps the legacy
+   unchecked [TDyn] escape hatch for constructors not declared in a [data]
+   block. [max_steps] caps the number of interactions the reducer may fire. *)
+let run_program ?(type_check = true) ?(allow_undeclared_constructors = false)
+    ?max_steps ?(strategy = First) ?seed program =
   initialize_random seed;
-  let types = if type_check then Type_checker.check program else [] in
+  let types =
+    if type_check then Type_checker.check ~allow_undeclared_constructors program
+    else []
+  in
   let compiled = Compiler.compile program in
   let initial_net = compiled.net in
   let final_net, log =
@@ -53,13 +58,17 @@ let run_program ?(type_check = true) ?max_steps ?(strategy = First) ?seed progra
   in
   { program; initial_net; final_net; root = compiled.root; log; value; types }
 
-let run_string ?type_check ?max_steps ?strategy ?seed source =
+let run_string ?type_check ?allow_undeclared_constructors ?max_steps ?strategy
+    ?seed source =
   let program = parse_string source in
-  run_program ?type_check ?max_steps ?strategy ?seed program
+  run_program ?type_check ?allow_undeclared_constructors ?max_steps ?strategy
+    ?seed program
 
-let run_file ?type_check ?max_steps ?strategy ?seed path =
+let run_file ?type_check ?allow_undeclared_constructors ?max_steps ?strategy ?seed
+    path =
   let program = parse_file path in
-  run_program ?type_check ?max_steps ?strategy ?seed program
+  run_program ?type_check ?allow_undeclared_constructors ?max_steps ?strategy
+    ?seed program
 
 let step_count result = List.length result.log
 let trace result = Interaction_net.show_log result.log

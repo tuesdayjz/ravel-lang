@@ -11,18 +11,18 @@ them. Tooling waits for the syntax to settle.
 
 Ordered foundations first; do not start later items before earlier ones.
 
-- [ ] **Type-checker soundness**: add the field variables of declared
+- [x] **Type-checker soundness**: add the field variables of declared
       constructors to the ambient set used by top-level generalization. Today
       `def unbox(Box(x)) = x` infers `forall a. Box -> a`, so
       `add(unbox(Box(fun(y) = y)), 1)` passes `--check` and gets stuck at
       runtime. Add a regression test for this case.
-- [ ] **Exhaustiveness in the checker**: move
+- [x] **Exhaustiveness in the checker**: move
       `Compiler.validate_exhaustiveness` into the type-checking phase so
       `--check` catches non-exhaustive matches too. Decide the `TDyn` policy:
       reject undeclared constructors by default, with an opt-out flag if
       backward compatibility is needed. Today `add(Foo, 1)` passes `--check`
       and gets stuck at runtime.
-- [ ] **Call-graph SCC generalization**: split top-level functions into SCCs
+- [x] **Call-graph SCC generalization**: split top-level functions into SCCs
       and generalize in dependency order. The current single group makes even
       unrelated functions monomorphic relative to each other (`id` shared
       between `a(0)` and `b(Nil)` conflicts). This is a prerequisite for a

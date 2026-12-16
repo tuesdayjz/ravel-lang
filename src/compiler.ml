@@ -818,6 +818,15 @@ let build_context type_definitions definitions constructors closures =
   install_closure_rules ctx;
   ctx
 
+(* Exhaustiveness-only pass used by the type checker so [--check] catches the
+   same non-exhaustive matches the compiler would reject. It reuses the normal
+   decision-tree builder (which runs [validate_exhaustiveness]) but does not
+   install interaction-net rules. *)
+let check_exhaustiveness (program : Ast.program) =
+  let constructors = collect_program_constructors program in
+  let families = build_constructor_families program.Ast.type_definitions in
+  ignore (build_function_specs program.Ast.definitions constructors families)
+
 let compile program =
   let program = closure_convert_program program in
   let constructors = collect_program_constructors program in

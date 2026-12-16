@@ -37,7 +37,10 @@ let run () =
       Test_support.assert_nat_value_equal "eval_wildcard_argument" 4 result.value);
 
   Test_support.run_test "eval_constructor_value" (fun () ->
-      let result = Driver.run_file (cases_dir ^ "/constructor_value.rvl") in
+      let result =
+        Driver.run_file ~allow_undeclared_constructors:true
+          (cases_dir ^ "/constructor_value.rvl")
+      in
       Test_support.assert_value_string_equal "eval_constructor_value"
         "Cons(1, Nil)" result.value);
 
@@ -46,18 +49,25 @@ let run () =
       Test_support.assert_nat_value_equal "eval_declared_option" 5 result.value);
 
   Test_support.run_test "eval_deep_pattern_match" (fun () ->
-      let result = Driver.run_file (cases_dir ^ "/deep_pattern_match.rvl") in
+      let result =
+        Driver.run_file ~allow_undeclared_constructors:true
+          (cases_dir ^ "/deep_pattern_match.rvl")
+      in
       Test_support.assert_nat_value_equal "eval_deep_pattern_match" 4 result.value);
 
   Test_support.run_test "eval_multi_argument_pattern_match" (fun () ->
       let result =
-        Driver.run_file (cases_dir ^ "/multi_argument_pattern_match.rvl")
+        Driver.run_file ~allow_undeclared_constructors:true
+          (cases_dir ^ "/multi_argument_pattern_match.rvl")
       in
       Test_support.assert_nat_value_equal "eval_multi_argument_pattern_match" 3
         result.value);
 
   Test_support.run_test "eval_pattern_fallback" (fun () ->
-      let result = Driver.run_file (cases_dir ^ "/pattern_fallback.rvl") in
+      let result =
+        Driver.run_file ~allow_undeclared_constructors:true
+          (cases_dir ^ "/pattern_fallback.rvl")
+      in
       Test_support.assert_value_string_equal "eval_pattern_fallback"
         "Cons(1, Nil)" result.value);
 

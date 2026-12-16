@@ -7,22 +7,14 @@ AST-independent `src/types.ml`.
 
 ## Known soundness gaps (P1 blockers)
 
-The checker currently accepts programs that later get stuck at runtime;
+The checker currently accepts some programs that later get stuck at runtime;
 these are tracked in `TODO.md` and must be fixed before the language can be
 described as sound:
 
-- **Constructor field variables are generalized.** `data Box = Box` gives the
-  field a single shared variable; `def unbox(Box(x)) = x` currently infers
-  `forall a. Box -> a`, so `add(unbox(Box(fun(y) = y)), 1)` passes `--check`
-  and then fails with `No rule defined for $closure >< Add`. The field
-  variables of declared constructors must be added to the ambient set used by
-  generalization.
-- **Undeclared constructors are `TDyn`.** `add(Foo, 1)` type-checks and gets
-  stuck at runtime. This is intentional today, but the default should become
-  "reject undeclared constructors" (with an opt-out flag if needed).
-- **Exhaustiveness is not checked by `--check`.** Non-exhaustive matches are
-  rejected only by `Compiler.validate_exhaustiveness`, so they pass `--check`
-  and fail during compilation. This check needs to move to the checker.
+- **Undeclared constructors are unchecked when the legacy escape hatch is
+  enabled.** By default undeclared constructors are rejected, but
+  `--allow-undeclared-constructors` (or `--no-type-check`) restores the old
+  unchecked `TDyn` behavior.
 - **All top-level functions form one generalization group.** Even unrelated
   functions unify through shared placeholders (`def a(y) = id(0)` and
   `def b(y) = id(Nil)` conflict). Grouping must be split into call-graph SCCs,
@@ -53,8 +45,11 @@ families as the backend:
 - undeclared constructors return `TDyn`, which unifies with anything and never
   binds the variable on the other side. Field types are shared globally per
   constructor, making declared families monomorphic, as in the compiler's
-  existing arity checks. `TDyn` is an unchecked escape hatch, not a sound type
-  (see "Known soundness gaps" above).
+  existing arity checks. Because those field variables are shared, the checker
+  keeps them ambient during generalization (otherwise a value could be smuggled
+  through a constructor at one type and observed at another).
+  `TDyn` remains an unchecked escape hatch, not a sound type (see "Known
+  soundness gaps" above).
 
 ## Bindings and recursion
 

@@ -1,9 +1,8 @@
-def lookup(0, Cons(value, _)) = value
+data NatList = NNil | NCons
 
-def lookup(0, Nil) = 0
+def nth(0, NCons(value, _)) = value
+def nth(0, NNil) = 0
+def nth(succ(index), NCons(_, rest)) = nth(index, rest)
+def nth(succ(_), NNil) = 0
 
-def lookup(succ(index), Cons(_, rest)) = lookup(index, rest)
-
-def lookup(succ(_), Nil) = 0
-
-lookup(2, Cons(4, Cons(5, Cons(6, Nil))))
+nth(2, NCons(1, NCons(4, NCons(9, NNil))))

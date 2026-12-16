@@ -1,7 +1,10 @@
-def first_nested(Cons(Cons(value, _), _), _) = value
+data NatList = NNil | NCons
 
-def first_nested(Cons(_, _), fallback) = fallback
+# Deep pattern: match a list whose first element is wrapped in a constructor.
+def first(NCons(value, _)) = value
+def first(NNil) = 0
 
-def first_nested(Nil, fallback) = fallback
+def second(NCons(_, NCons(value, _))) = value
+def second(_) = 0
 
-first_nested(Cons(Cons(7, Nil), Nil), 0)
+add(first(NCons(3, NNil)), second(NCons(1, NCons(4, NNil))))

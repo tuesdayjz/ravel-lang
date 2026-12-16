@@ -2,6 +2,8 @@
    exact program (and, for error cases, the exact position) it exercises. *)
 
 let infer source = Type_checker.check (Parser.parse source)
+let infer_legacy source =
+  Type_checker.check ~allow_undeclared_constructors:true (Parser.parse source)
 
 let run () =
   Test_support.run_test "typecheck_identity_signature" (fun () ->
@@ -21,22 +23,64 @@ let run () =
         (infer
            "def even(0) = succ(0)\n\ndef even(succ(n)) = odd(n)\n\ndef odd(0) = 0\n\ndef odd(succ(n)) = even(n)\n\neven(4)"));
 
+  Test_support.run_test "typecheck_scc_generalization_allows_independent_uses" (fun () ->
+      Test_support.assert_signatures
+        "typecheck_scc_generalization_allows_independent_uses"
+        [
+          ("id", "forall a. (a) -> a");
+          ("a", "forall a. (a) -> Nat");
+          ("b", "forall a. (a) -> L");
+        ]
+        (infer
+           "data L = Nil\n\ndef id(x) = x\n\ndef a(y) = id(0)\n\ndef b(y) = id(Nil)\n\na(0)"));
+
   Test_support.run_test "typecheck_polymorphic_let" (fun () ->
       Test_support.assert_signatures "typecheck_polymorphic_let" []
         (infer "let id = fun(x) = x in id(0)"));
 
-  Test_support.run_test "typecheck_undeclared_constructor_is_dynamic" (fun () ->
-      (* [TDyn] never binds the other side of a unification, so the return
-         slot of [wrap] stays free and generalizes to a fresh variable. *)
-      Test_support.assert_signatures "typecheck_undeclared_constructor_is_dynamic"
+  Test_support.run_test "typecheck_undeclared_constructor_rejected" (fun () ->
+      Test_support.expect_compile_error_contains
+        "typecheck_undeclared_constructor_rejected" "undeclared constructor 'Pair'"
+        (fun () -> ignore (infer "def wrap(x) = Pair(x, 0)\n\nwrap(1)")));
+
+  Test_support.run_test "typecheck_undeclared_constructor_legacy_dynamic" (fun () ->
+      (* The legacy escape hatch keeps [TDyn] for undeclared constructors, so
+         the return slot of [wrap] stays free and generalizes. *)
+      Test_support.assert_signatures "typecheck_undeclared_constructor_legacy_dynamic"
         [ ("wrap", "forall a b. (a) -> b") ]
-        (infer "def wrap(x) = Pair(x, 0)\n\nwrap(1)"));
+        (infer_legacy "def wrap(x) = Pair(x, 0)\n\nwrap(1)"));
+
+  Test_support.run_test "typecheck_constructor_field_not_generalized" (fun () ->
+      (* Regression: a declared constructor's field type is shared globally.
+         It must not be generalized, or values can be smuggled through a
+         constructor at one type and observed at another. *)
+      Test_support.expect_compile_error_contains
+        "typecheck_constructor_field_not_generalized"
+        "type mismatch"
+        (fun () ->
+          ignore
+            (infer
+               "data Box = Box\n\ndef unbox(Box(x)) = x\n\nadd(unbox(Box(fun(y) = y)), 1)")));
 
   Test_support.run_test "typecheck_declared_data_family" (fun () ->
       Test_support.assert_signatures "typecheck_declared_data_family"
         [ ("get", "(Option) -> Nat") ]
         (infer
            "data Option = None | Some\n\ndef get(Some(x)) = x\n\ndef get(None) = 0\n\nget(None)"));
+
+  Test_support.run_test "typecheck_non_exhaustive_in_check" (fun () ->
+      Test_support.expect_compile_error_contains
+        "typecheck_non_exhaustive_in_check" "non-exhaustive for data type 'Nat'"
+        (fun () -> ignore (infer "def only_zero(0) = 0\n\nonly_zero(0)")));
+
+  Test_support.run_test "typecheck_non_exhaustive_declared_data_in_check" (fun () ->
+      Test_support.expect_compile_error_contains
+        "typecheck_non_exhaustive_declared_data_in_check"
+        "non-exhaustive for data type 'List'"
+        (fun () ->
+          ignore
+            (infer
+               "data List = Nil | Cons\n\ndef is_empty(Nil) = 0\n\nis_empty(Nil)")));
 
   Test_support.run_test "typecheck_undefined_variable" (fun () ->
       Test_support.expect_compile_error "typecheck_undefined_variable"

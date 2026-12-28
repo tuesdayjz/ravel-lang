@@ -1,0 +1,5 @@
+data List a = Nil | Cons(a, List a)
+
+def length(Nil) = 100
+
+def length(Cons(_, rest)) = succ(length(rest))

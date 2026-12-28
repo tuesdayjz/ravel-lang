@@ -4,15 +4,19 @@
  (modules
   ravel_error
   ast
+  primitives
   token
   interaction_net
   lexer
   parser
+  modules
   compiler
+  desugar
   types
   type_checker
   driver
-  cli))
+  cli
+  stdlib_data))
 
 (executable
  (name main)
@@ -20,3 +24,9 @@
  (package ravel)
  (modules main)
  (libraries ravel_lib))
+
+(rule
+ (targets stdlib_data.ml)
+ (deps (glob_files ../lib/*.rvl))
+ (action
+  (run %{exe:../tools/gen_stdlib.exe} %{targets} %{deps})))

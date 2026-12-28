@@ -1,0 +1,25 @@
+# A parametric Result ADT with generic mapping and validation.
+
+import String
+
+data Result a e = Ok(a) | Err(e)
+
+def result_map(result, f) =
+  match result with
+  | Ok(value) -> Ok(f(value))
+  | Err(message) -> Err(message)
+
+def checked_order(quantity, unit_price) =
+  let subtotal = quantity * unit_price in
+  if quantity == 0 then Err("empty order")
+  else if 1000 < subtotal then Err("order too large")
+  else Ok(subtotal)
+
+def report(result) =
+  match result with
+  | Ok(total) -> concat("total: ", show_nat(total))
+  | Err(message) -> concat("error: ", message)
+
+let order = checked_order(4, 15) in
+let with_fee = result_map(order, fun(total) = total + 25) in
+String.print_line(report(with_fee))

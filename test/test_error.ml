@@ -35,4 +35,29 @@ let run () =
         "function 'classify' mixes constructors from different data types in one pattern column: List, Option"
         (fun () ->
           Driver.run_file ~type_check:false
-            (cases_dir ^ "/mixed_data_families.rvl")))
+            (cases_dir ^ "/mixed_data_families.rvl")));
+
+  Test_support.run_test "module_with_main_rejected" (fun () ->
+      Test_support.expect_compile_error_contains
+        "module_with_main_rejected"
+        "must not contain a top-level expression"
+        (fun () ->
+          Driver.run_string
+            ~base_dir:(Sys.getcwd () ^ "/test/cases/modules")
+            "import BadModule\n\n0"));
+
+  Test_support.run_test "missing_module_reported" (fun () ->
+      Test_support.expect_compile_error_contains "missing_module_reported"
+        "cannot load module 'Missing'"
+        (fun () ->
+          Driver.run_string
+            ~base_dir:(Sys.getcwd () ^ "/test/cases/modules")
+            "import Missing\n\n0"));
+
+  Test_support.run_test "cyclic_module_import_reported" (fun () ->
+      Test_support.expect_compile_error_contains
+        "cyclic_module_import_reported" "cyclic module import"
+        (fun () ->
+          Driver.run_string
+            ~base_dir:(Sys.getcwd () ^ "/test/cases/modules")
+            "import CycleA\n\n0"));

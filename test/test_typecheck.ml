@@ -112,6 +112,48 @@ let run () =
         "typecheck_error_inside_definition_body" "'add' second argument"
         (fun () -> ignore (infer "def f(x) = add(x, fun(y) = y)\n\nf(0)")));
 
+  Test_support.run_test "typecheck_parametric_adt_signatures" (fun () ->
+      Test_support.assert_signatures "typecheck_parametric_adt_signatures"
+        [
+          ("swap", "forall a b. (Pair b a) -> Pair a b");
+          ("tree_map", "forall a b. ((a) -> b, Tree a) -> Tree b");
+        ]
+        (infer
+           "data Pair a b = Pair(a, b)\ndata Tree a = Leaf(a) | Branch(Tree a, Tree a)\ndef swap(Pair(x, y)) = Pair(y, x)\ndef tree_map(f, Leaf(x)) = Leaf(f(x))\ndef tree_map(f, Branch(l, r)) = Branch(tree_map(f, l), tree_map(f, r))\nswap(Pair(1, 2))"));
+
+  Test_support.run_test "typecheck_parametric_constructor_mismatch" (fun () ->
+      Test_support.expect_compile_error_contains
+        "typecheck_parametric_constructor_mismatch" "type mismatch"
+        (fun () ->
+          ignore
+            (infer
+               "data Box a = Box(a)\ndef unbox(Box(x)) = x\nadd(unbox(Box(1)), unbox(Box(\"x\")))\n")));
+
+  Test_support.run_test "typecheck_match_non_exhaustive" (fun () ->
+      Test_support.expect_compile_error_contains "typecheck_match_non_exhaustive"
+        "non-exhaustive for data type 'Bool'"
+        (fun () ->
+          ignore
+            (infer
+               "def choose(x) = match x with True -> 1\nchoose(True)")));
+
+  Test_support.run_test "typecheck_if_condition_is_bool" (fun () ->
+      Test_support.expect_compile_error_contains
+        "typecheck_if_condition_is_bool" "type mismatch"
+        (fun () ->
+          ignore (infer "if 1 then 0 else 1")));
+
+  Test_support.run_test "typecheck_string_and_output_primitives" (fun () ->
+      Test_support.assert_signatures
+        "typecheck_string_and_output_primitives"
+        [
+          ("join", "(String) -> String");
+          ("say", "(String) -> Nat");
+          ("render", "(Nat) -> String");
+        ]
+        (infer
+           "def join(x) = concat(x, x)\ndef say(x) = print(x)\ndef render(n) = show_nat(n)\n0"));
+
   Test_support.run_test "typecheck_run_result_carries_signatures" (fun () ->
       let result = Driver.run_string "def id(x) = x\n\nid(0)" in
       Test_support.assert_signatures "typecheck_run_result_carries_signatures"

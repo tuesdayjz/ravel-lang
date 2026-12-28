@@ -5,7 +5,8 @@ let run () =
       let actual = Parser.parse (Test_support.read_case (cases_dir ^ "/expression_only_program.rvl")) in
       let expected =
         {
-          Ast.type_definitions = [];
+          Ast.imports = [];
+          type_definitions = [];
           definitions = [];
           main = Ast.Apply (Ast.Var "add", [ Ast.Int 2; Ast.Int 3 ]);
           main_pos = Test_support.dummy_pos;
@@ -19,7 +20,8 @@ let run () =
       in
       let expected =
         {
-          Ast.type_definitions = [];
+          Ast.imports = [];
+          type_definitions = [];
           definitions =
             [
               {
@@ -49,7 +51,8 @@ let run () =
       in
       let expected =
         {
-          Ast.type_definitions = [];
+          Ast.imports = [];
+          type_definitions = [];
           definitions = [];
           main = Ast.Let ("x", Ast.Int 2, Ast.Drop (Ast.Var "x", Ast.Int 0));
           main_pos = Test_support.dummy_pos;
@@ -64,7 +67,8 @@ let run () =
       in
       let expected =
         {
-          Ast.type_definitions = [];
+          Ast.imports = [];
+          type_definitions = [];
           definitions =
             [
               {
@@ -104,10 +108,27 @@ let run () =
       in
       let expected =
         {
-          Ast.type_definitions =
+          Ast.imports = [];
+          type_definitions =
             [
-              { Ast.type_name = "List"; constructors = [ "Nil"; "Cons" ] };
-              { Ast.type_name = "Option"; constructors = [ "None"; "Some" ] };
+              {
+                Ast.type_name = "List";
+                type_params = [];
+                constructors =
+                  [
+                    { Ast.ctor_name = "Nil"; ctor_fields = None };
+                    { Ast.ctor_name = "Cons"; ctor_fields = None };
+                  ];
+              };
+              {
+                Ast.type_name = "Option";
+                type_params = [];
+                constructors =
+                  [
+                    { Ast.ctor_name = "None"; ctor_fields = None };
+                    { Ast.ctor_name = "Some"; ctor_fields = None };
+                  ];
+              };
             ];
           definitions = [];
           main = Ast.Constr ("Some", [ Ast.Constr ("Nil", []) ]);
@@ -122,7 +143,8 @@ let run () =
       in
       let expected =
         {
-          Ast.type_definitions = [];
+          Ast.imports = [];
+          type_definitions = [];
           definitions = [];
           main =
             Ast.Let

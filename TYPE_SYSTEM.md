@@ -1,85 +1,128 @@
 # Ravel's type system
 
-Ravel runs a Hindley–Milner (Algorithm W) type checker on the parsed program
-_before_ closure conversion and interaction-net compilation. The checker lives
-in `src/type_checker.ml`; the type representation and unifier live in the
-AST-independent `src/types.ml`.
-
-## Known soundness gaps (P1 blockers)
-
-The checker currently accepts some programs that later get stuck at runtime;
-these are tracked in `TODO.md` and must be fixed before the language can be
-described as sound:
-
-- **Undeclared constructors are unchecked when the legacy escape hatch is
-  enabled.** By default undeclared constructors are rejected, but
-  `--allow-undeclared-constructors` (or `--no-type-check`) restores the old
-  unchecked `TDyn` behavior.
-- **All top-level functions form one generalization group.** Even unrelated
-  functions unify through shared placeholders (`def a(y) = id(0)` and
-  `def b(y) = id(Nil)` conflict). Grouping must be split into call-graph SCCs,
-  generalized in dependency order.
+Ravel runs a Hindley–Milner (Algorithm W) static type checker on the program
+after module flattening and desugaring, and before closure conversion and
+interaction-net compilation. The checker lives in
+`src/type_checker.ml`; the type representation and unifier live in the
+AST-independent `src/types.ml`. Primitive names, arities, and type schemes are
+centralized in `src/primitives.ml`.
 
 ## Types
 
 | Type | Meaning |
 | --- | --- |
-| `Nat` | Built-in unary naturals (`Z`/`S`, written `0`/`succ(...)`) |
-| `TAdt name` | Nominal, non-parametric `data` family |
-| `TArrow(args, result)` | Multi-argument function: Ravel supplies all arguments at once |
-| `TDyn` | Unchecked escape hatch (undeclared constructor families) |
+| `TNat` | Built-in natural numbers, stored as checked machine integers at runtime |
+| `TString` | Built-in strings |
+| `TAdt (name, args)` | Nominal algebraic data type with type arguments, e.g. `List.List Nat` or `Map.Tree a`; core `Bool` is `TAdt ("Bool", [])` |
+| `TArrow (arg_types, result)` | Multi-argument function; Ravel supplies all arguments at once |
 | `TVar` | Mutable unification variable |
+| `TDyn` | Unchecked escape hatch for undeclared constructors (`--allow-undeclared-constructors`) |
 
-Schemes (`forall a b. ty`) are used for let-bound and top-level bindings.
-Instantiation replaces quantified variables with fresh ones; generalization
-quantifies variables that are free in the binding but not in the environment.
+`Bool` is a core built-in type with the constructors `True` and `False`; it
+is always available alongside `Nat` and `String` and cannot be redeclared.
+Schemes `forall a b. ty` are used for let-bound and top-level bindings.
+Instantiation replaces quantified variables with fresh variables;
+generalization quantifies variables free in the binding but not in the ambient
+environment.
 
-## Constructors
+## Constructors and parametric data
 
-The checker reuses `Compiler.collect_program_constructors` and
-`Compiler.build_constructor_families`, so it sees the same constructors and
-families as the backend:
+The checker reuses the compiler's constructor discovery and family tables so
+the static and dynamic views of constructor names and arities agree. For a
+declaration with explicit field types such as
 
-- `Z : Nat`, `S : (Nat) -> Nat`;
-- constructors declared in a `data` block return that family's `TAdt`;
-- undeclared constructors return `TDyn`, which unifies with anything and never
-  binds the variable on the other side. Field types are shared globally per
-  constructor, making declared families monomorphic, as in the compiler's
-  existing arity checks. Because those field variables are shared, the checker
-  keeps them ambient during generalization (otherwise a value could be smuggled
-  through a constructor at one type and observed at another).
-  `TDyn` remains an unchecked escape hatch, not a sound type (see "Known
-  soundness gaps" above).
+```ravel
+data Pair a b = Pair(a, b)
+data List a = Nil | Cons(a, List a)
+```
+
+the type parameters become fresh variables per constructor and are quantified
+in the constructor scheme:
+
+```text
+Pair : forall a b. (a, b) -> Pair a b
+Nil  : forall a. List a
+Cons : forall a. (a, List a) -> List a
+```
+
+The core `True` and `False` constructors have scheme `Bool` (nullary fields);
+the checker seeds them, along with `Z`/`S`, into its constructor table and
+rejects user declarations that reuse `Bool`, `True`, or `False`. Data fields
+can use `Bool` directly, as in `data Flag = Flag(Bool)`.
+
+Unification compares `TAdt` names nominally and recursively unifies their type
+arguments. Type definitions are checked for duplicate names, duplicate type
+parameters, and unknown field types. Imported library types are ordinary
+qualified names in schemes, e.g. `List.List a`, `Option.Option a`,
+`Result.Result a e`, and `Map.Tree a`.
+
+Legacy declarations without explicit field parentheses
+(`data Option = None | Some`) keep their old behavior: constructor field
+variables are shared globally and treated as ambient during generalization.
+This preserves old programs but means such constructors are monomorphic
+rather than parametric. Explicit field types opt into the parametric scheme.
+
+Undeclared constructors are rejected by default with a compile error.
+Passing `--allow-undeclared-constructors` restores the legacy unchecked
+`TDyn` behavior; `TDyn` unifies with anything and never binds the opposite
+type variable. It is intentionally unsound and only an escape hatch.
+
+## Primitive operations
+
+`src/primitives.ml` defines the signatures and runtime symbols for built-ins:
+
+| Primitive | Type |
+| --- | --- |
+| `add`, `mul` | `(Nat, Nat) -> Nat` |
+| `eq`, `lt` | `(Nat, Nat) -> Bool` |
+| `print` | `(String) -> Nat` |
+| `concat` | `(String, String) -> String` |
+| `show_nat` | `(Nat) -> String` |
+
+`succ(expr)` is typed as `Nat -> Nat`. Infix `+`, `*`, `==`, and `<` are
+lowered by the parser to the corresponding primitive applications, and
+`if c then a else b` is lowered to a match over `Bool` (`True`/`False`) before
+type checking.
 
 ## Bindings and recursion
 
-Top-level functions are currently grouped by name regardless of declaration
-order (the interaction-net backend is order-independent too). Each group member
-gets a fresh monomorphic placeholder; all clauses of all members are checked
-against those placeholders; then each placeholder is generalized with the
-other placeholders treated as ambient. This is the usual treatment of a
-mutually recursive `let rec ... and ...` group, but applying it to the whole
-program makes even independent functions monomorphic with respect to each
-other (see "Known soundness gaps"). The plan is to split the call graph into
-SCCs and generalize each SCC after its dependencies.
+Top-level functions are grouped by name and ordered by a call-graph SCC
+computation (Tarjan's algorithm). Each SCC gets fresh monomorphic placeholder
+types, every clause of every function in the SCC is checked against those
+placeholders, and the placeholders are then generalized once the SCC's
+dependencies have already been checked and generalized. This allows unrelated
+functions to be polymorphic with respect to each other while keeping mutually
+recursive definitions monomorphic within their SCC.
 
 Inside expressions:
 
 - `let` generalizes with respect to the environment (let-polymorphism);
 - lambda parameters, `dup` binders, and pattern binders are monomorphic;
 - `dup` gives both names the same type; `drop` only checks its value;
-- `add` is built in and requires two `Nat` arguments;
 - pattern matching unifies each pattern with the corresponding parameter type
-  and rejects duplicate parameter names.
+  and rejects duplicate parameter binders;
+- application checks that the callee has an arrow of the argument count and
+  unifies argument types with the domains;
+- primitive applications check exact arity and unify each argument with its
+  expected type.
 
 There is no linear-usage typing: using a variable zero, one, or many times is
 always allowed, because the compiler inserts `Era`, wires, or `Dup` trees from
 the use count.
 
+## Exhaustiveness
+
+`if` and `match` expressions are desugared into generated top-level helper
+functions before checking. The checker then runs the compiler's decision-tree
+and exhaustiveness validation (`Compiler.check_exhaustiveness`), so `--check`
+rejects non-exhaustive function clauses and non-exhaustive `match` arms before
+evaluation. For an ADT column, every constructor of the family must be covered
+or a variable/wildcard fallback present.
+
 ## Diagnostics and tooling
 
-Type errors are reported as compile errors with the position of the definition
-or top-level expression being checked, for example:
+Type errors are raised as compile errors carrying the position of the
+definition or top-level expression being checked, for example:
 
 ```text
 $ ravel --check -e 'def f(x, x) = x
@@ -98,19 +141,24 @@ Parse errors carry an exact line/column and a source excerpt instead:
 
 CLI flags:
 
-- `ravel --check FILE.rvl` — parse and type-check only;
-- `ravel --dump-types FILE.rvl` — print inferred signatures (e.g. `id : forall a. (a) -> a`) and stop;
-- `ravel --no-type-check FILE.rvl` — bypass the checker and use the backend's
-  own arity/name checks only.
+- `ravel --check FILE.rvl` — parse, desugar, type-check, and check
+  exhaustiveness only;
+- `ravel --dump-types FILE.rvl` — print inferred signatures of visible
+  top-level functions and stop;
+- `ravel --no-type-check FILE.rvl` — bypass the checker and rely on the
+  backend's own arity/name/exhaustiveness checks;
+- `ravel --allow-undeclared-constructors FILE.rvl` — legacy `TDyn` escape
+  hatch for undeclared constructors.
 
 ## Known limitations
 
 - Positions are recorded per definition and per top-level expression, not per
   sub-expression.
-- Every top-level function is effectively monomorphic with respect to every
-  other: generalization treats all other placeholders as ambient.
-- No local type annotations, type classes, or polymorphic `data` parameters.
-- `TDyn` makes undeclared constructor families entirely unchecked (this keeps
-  existing programs valid; declaring a `data` block opts into full checking).
-- Non-exhaustive patterns are only rejected during compilation, not by
-  `--check`.
+- No local type annotations, type classes, or row polymorphism.
+- `TDyn` (only with `--allow-undeclared-constructors`) makes undeclared
+  constructor families unchecked.
+- Legacy unparameterized `data T = C | D` constructors without explicit field
+  types remain monomorphic; use `data T a = C | D(a)` for parametric types.
+- Built-in primitives are monomorphic (no type classes); for example, `eq` is
+  only defined over `Nat` in the primitive table.
+- There is no linear-use or unused-variable enforcement yet.

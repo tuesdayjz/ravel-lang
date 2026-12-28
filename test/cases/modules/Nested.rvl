@@ -1,0 +1,6 @@
+import Base
+import Middle
+
+match Middle.twice_color(Base.Red) with
+| Base.Red -> 1
+| Base.Blue -> 0

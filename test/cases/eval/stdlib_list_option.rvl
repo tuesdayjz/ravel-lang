@@ -1,0 +1,20 @@
+import List
+import Option
+
+def sum_list(xs) = List.fold(xs, 0, fun(acc, x) = add(acc, x))
+
+let nums =
+  List.map(
+    List.Cons(1, List.Cons(2, List.Cons(3, List.Nil))),
+    fun(x) = x * 2
+  )
+in
+let total = sum_list(nums) in
+let length = List.length(nums) in
+let weighted =
+  Option.get_or(
+    Option.map(Option.Some(total), fun(x) = add(x, 1)),
+    0
+  )
+in
+add(add(total, length), weighted)

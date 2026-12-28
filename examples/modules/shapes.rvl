@@ -1,0 +1,41 @@
+# Using qualified names from the sibling Geometry.rvl module.
+
+import Geometry
+import List
+import String
+
+data LabeledShape = LabeledShape(String, Geometry.Shape)
+
+def label(LabeledShape(name, Geometry.Circle(radius))) =
+  concat(name, concat(" circle r=", show_nat(radius)))
+
+def label(LabeledShape(name, Geometry.Rectangle(width, height))) =
+  concat(
+    name,
+    concat(
+      " rectangle ",
+      concat(show_nat(width), concat("x", show_nat(height)))
+    )
+  )
+
+def first_or(List.Nil, fallback) = fallback
+
+def first_or(List.Cons(value, _), _) = value
+
+let shapes =
+  List.Cons(
+    LabeledShape("small", Geometry.Circle(2)),
+    List.Cons(LabeledShape("board", Geometry.Rectangle(4, 5)), List.Nil)
+  )
+in
+let doubled =
+  List.map(
+    List.Cons(Geometry.Circle(2), List.Cons(Geometry.Rectangle(4, 5), List.Nil)),
+    fun(shape) = Geometry.scaled(shape, 2)
+  )
+in
+let total = Geometry.total_area(doubled) in
+let first = first_or(shapes, LabeledShape("none", Geometry.Circle(0))) in
+String.print_line(
+  concat(label(first), concat("; scaled total area=", show_nat(total)))
+)

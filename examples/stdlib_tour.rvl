@@ -1,0 +1,43 @@
+# A short tour of the embedded standard library: sorting, searching,
+# folding, options, strings, and arithmetic working together.
+
+import List
+import Option
+import Math
+import Sort
+import Search
+import String
+
+def best_price(prices) =
+  List.fold(
+    prices,
+    Option.None,
+    fun(best, price) =
+      match best with
+      | Option.None -> Option.Some(price)
+      | Option.Some(current) -> Option.Some(Math.min(current, price))
+  )
+
+def show_price(label, price) =
+  concat(label, concat("=$", show_nat(price)))
+
+let prices =
+  List.Cons(45, List.Cons(12, List.Cons(30, List.Cons(12, List.Nil))))
+in
+let sorted = Sort.insertion_sort(prices) in
+let cheapest = Option.get_or(best_price(sorted), 0) in
+let index = Option.get_or(Search.index_of(sorted, 30), 0) in
+let total = List.sum(sorted) in
+let line =
+  String.join(
+    "; ",
+    List.Cons(
+      show_price("min", cheapest),
+      List.Cons(
+        concat("30 at index ", show_nat(index)),
+        List.Cons(concat("total=", show_nat(total)), List.Nil)
+      )
+    )
+  )
+in
+String.print_line(line)

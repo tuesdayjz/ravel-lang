@@ -1,0 +1,46 @@
+# First-in, first-out queue backed by a front list and a reversed rear list.
+
+import List
+import Option
+
+data Queue a = Queue(List.List a, List.List a)
+
+def from_list(items) = Queue(items, List.Nil)
+
+def to_list(Queue(front, rear)) =
+  List.append(front, List.reverse(rear))
+
+def is_empty(Queue(front, rear)) =
+  if List.is_empty(front) then List.is_empty(rear) else False
+
+def size(Queue(front, rear)) =
+  add(List.length(front), List.length(rear))
+
+def enqueue(Queue(front, rear), value) =
+  Queue(front, List.Cons(value, rear))
+
+def enqueue_all(queue, items) =
+  List.fold(items, queue, fun(acc, value) = enqueue(acc, value))
+
+def peek(Queue(front, rear)) =
+  match front with
+  | List.Cons(value, _) -> Option.Some(value)
+  | List.Nil ->
+      match List.reverse(rear) with
+      | List.Nil -> Option.None
+      | List.Cons(value, _) -> Option.Some(value)
+
+def drop(Queue(front, rear)) =
+  match front with
+  | List.Cons(_, rest) -> Queue(rest, rear)
+  | List.Nil ->
+      match List.reverse(rear) with
+      | List.Nil -> Queue(List.Nil, List.Nil)
+      | List.Cons(_, rest) -> Queue(rest, List.Nil)
+
+def map(Queue(front, rear), f) =
+  Queue(List.map(front, f), List.map(rear, f))
+
+def reverse(Queue(front, rear)) = Queue(rear, front)
+
+def clear(Queue(front, rear)) = Queue(List.take(0, front), List.take(0, rear))

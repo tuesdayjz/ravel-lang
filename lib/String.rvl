@@ -1,0 +1,41 @@
+# String helpers built on concat and print.
+
+import List
+
+def print_line(text) = print(concat(text, "\n"))
+
+def print_nat(n) = print(show_nat(n))
+
+def print_nat_line(n) = print_line(show_nat(n))
+
+def repeat(0, _) = ""
+def repeat(succ(n), text) = concat(text, repeat(n, text))
+
+def join(separator, strings) =
+  let pieces =
+    List.fold(
+      strings,
+      List.Nil,
+      fun(acc, text) =
+        match acc with
+        | List.Nil -> List.Cons(text, List.Nil)
+        | List.Cons(_, _) -> List.Cons(text, List.Cons(separator, acc))
+    )
+  in
+  List.fold(List.reverse(pieces), "", fun(acc, piece) = concat(acc, piece))
+
+def concat_all(strings) = join("", strings)
+
+def join_lines(strings) = join("\n", strings)
+
+def print_list(separator, strings) = print_line(join(separator, strings))
+
+def surround(left, right, text) = concat(left, concat(text, right))
+
+def quote(text) = surround("\"", "\"", text)
+
+def parens(text) = surround("(", ")", text)
+
+def pad_left(count, pad, text) = concat(repeat(count, pad), text)
+
+def pad_right(count, pad, text) = concat(text, repeat(count, pad))

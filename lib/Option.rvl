@@ -1,0 +1,40 @@
+# Optional values.
+
+data Option a = None | Some(a)
+
+def map(None, _) = None
+def map(Some(value), f) = Some(f(value))
+
+def map2(Some(a), Some(b), f) = Some(f(a, b))
+def map2(None, _, _) = None
+def map2(Some(_), None, _) = None
+
+def get_or(None, fallback) = fallback
+def get_or(Some(value), _) = value
+
+def or_else(None, fallback) = fallback
+def or_else(Some(value), _) = Some(value)
+
+def bind(None, _) = None
+def bind(Some(value), f) = f(value)
+
+def filter(None, _) = None
+def filter(Some(value), predicate) =
+  if predicate(value) then Some(value) else None
+
+def fold(None, empty, _) = empty
+def fold(Some(value), _, f) = f(value)
+
+def flatten(None) = None
+def flatten(Some(inner)) = inner
+
+def is_some(None) = False
+def is_some(Some(_)) = True
+
+def is_none(None) = True
+def is_none(Some(_)) = False
+
+def equal(None, None, _) = True
+def equal(None, Some(_), _) = False
+def equal(Some(_), None, _) = False
+def equal(Some(a), Some(b), eq_fn) = eq_fn(a, b)

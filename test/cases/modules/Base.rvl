@@ -1,0 +1,5 @@
+data Color = Red | Blue
+
+def flip(Red) = Blue
+
+def flip(Blue) = Red

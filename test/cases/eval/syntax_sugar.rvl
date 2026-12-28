@@ -1,0 +1,8 @@
+def classify(0) = 0
+
+def classify(succ(n)) = n + 1
+
+let value = 3 in
+let scaled = if value < 5 then value * 2 else 0 in
+let matched = match classify(value) with 0 -> 10 | succ(n) -> n * 3 in
+scaled + matched

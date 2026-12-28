@@ -2,50 +2,18 @@
    run on the parsed [Ast.program] *before* closure conversion and
    interaction-net compilation.
 
-   Design summary (see TYPE_SYSTEM.md for the full write-up):
-
-   - Every top-level [def] gets an inferred, possibly-polymorphic type.
-     Mutually recursive functions (in either direction, regardless of
-     declaration order -- Ravel's interaction-net backend does not care
-     about definition order, see [Compiler.build_context]) are typed as one
-     group: each function is first given a fresh monomorphic placeholder
-     type, every clause of every function in the group is checked against
-     those placeholders, and only once the whole group is consistent are
-     the placeholders generalized into polymorphic schemes. This is the
-     standard treatment of a `let rec f = ... and g = ... in ...` binding
-     group (see e.g. Cardelli, "Basic Polymorphic Typechecking", 1987).
-
-   - Constructor arity and family membership are taken directly from
-     [Compiler.collect_program_constructors] / [Compiler.build_constructor_families],
-     so the type checker can never disagree with what the backend will
-     ultimately accept. Each constructor gets globally-shared, unified
-     field types (mirroring how the compiler already requires *arity* to be
-     globally consistent -- this just extends that same discipline to
-     field types). Constructors that belong to a declared [data] family
-     get a proper nominal [Types.TAdt] result type; constructors that don't
-     appear in any [data] block get [Types.TDyn], matching the compiler's
-     own existing leniency toward undeclared constructors.
-
-   - There is no hard *linear usage* requirement (using a variable zero,
-     one, or many times is never a type error): the compiler already
-     handles this automatically by inserting [Era]/wires/[Dup] trees based
-     on a use count (see [Compiler.distribute_port]), so nothing here needs
-     to reject reuse. Explicit `dup`/`drop` remain purely a low-level
-     sharing/erasure control, not a checked resource discipline. *)
+   The checker reuses [Compiler]'s constructor arity and family discovery so it
+   cannot disagree with the backend, while parametric ADTs get proper
+   polymorphic constructor schemes. Legacy [data T = C] declarations without
+   field types keep their shared, monomorphic field variables. *)
 
 open Types
 
 module StringMap = Map.Make (String)
 module StringSet = Set.Make (String)
 
-type constructor_info = { ctor_fields : ty list; ctor_result : ty }
-
-(* ---- Positioned diagnostics ------------------------------------------- *)
-(* [Type_error] itself carries no source position (the engine below is
-   deliberately AST-agnostic). The entry point below re-raises every
-   [Type_error] as a compile error tagged with the position of the
-   definition (or top-level expression) being checked, which is the
-   granularity [Ast] records today. *)
+type constructor_info = { ctor_scheme : scheme }
+type env = scheme StringMap.t
 
 let type_error_at pos fmt =
   Printf.ksprintf
@@ -55,57 +23,114 @@ let type_error_at pos fmt =
            (Ravel_error.string_of_position pos) msg))
     fmt
 
-(* Runs [f], attaching [pos] to any [Type_error] escaping from it. Errors that
-   are already compile errors (e.g. raised by the compiler helpers reused
-   here) pass through untouched. *)
 let at_pos pos f = try f () with Type_error msg -> type_error_at pos "%s" msg
 
-(* ---- Phase 0: constructor arities and families ------------------------ *)
+(* ---- Constructor table ------------------------------------------------ *)
 
-let build_constructor_table ~allow_undeclared_constructors (program : Ast.program)
-    : (string, constructor_info) Hashtbl.t =
+let build_constructor_table ~allow_undeclared_constructors
+    (program : Ast.program) : (string, constructor_info) Hashtbl.t =
   let constructors = Compiler.collect_program_constructors program in
-  let families = Compiler.build_constructor_families program.Ast.type_definitions in
+  let families =
+    Compiler.build_constructor_families program.Ast.type_definitions
+  in
+  let type_decls =
+    List.fold_left
+      (fun map (def : Ast.type_definition) -> StringMap.add def.type_name def map)
+      StringMap.empty program.Ast.type_definitions
+  in
+  let rec convert_type def_name params_map = function
+    | Ast.TyVar name -> (
+        match StringMap.find_opt name params_map with
+        | Some ty -> ty
+        | None ->
+            type_error "unknown type parameter '%s' in data type '%s'" name
+              def_name)
+    | Ast.TyName ("Nat", []) -> TNat
+    | Ast.TyName ("String", []) -> TString
+    | Ast.TyName ("Bool", []) -> TAdt ("Bool", [])
+    | Ast.TyName ("Nat", _) ->
+        type_error "type 'Nat' expects 0 type arguments"
+    | Ast.TyName ("String", _) ->
+        type_error "type 'String' expects 0 type arguments"
+    | Ast.TyName ("Bool", _) ->
+        type_error "type 'Bool' expects 0 type arguments"
+    | Ast.TyName (name, args) -> (
+        match StringMap.find_opt name type_decls with
+        | None -> type_error "unknown type '%s' in data type '%s'" name def_name
+        | Some decl ->
+            let expected = List.length decl.Ast.type_params in
+            let actual = List.length args in
+            if expected <> actual then
+              type_error
+                "type '%s' expects %d type argument(s) but got %d" name expected
+                actual;
+            TAdt (name, List.map (convert_type def_name params_map) args))
+  in
+  let constructor_scheme name arity =
+    match name with
+    | "Z" -> Forall ([], TArrow ([], TNat))
+    | "S" -> Forall ([], TArrow ([ TNat ], TNat))
+    | "True" | "False" -> Forall ([], TArrow ([], TAdt ("Bool", [])))
+    | _ -> (
+        match Compiler.ConstructorMap.find_opt name families with
+        | None ->
+            if not allow_undeclared_constructors then
+              type_error
+                "undeclared constructor '%s' (declare it in a 'data' block, or run with --allow-undeclared-constructors)"
+                name;
+            let fields = List.init arity (fun _ -> new_var ()) in
+            Forall ([], TArrow (fields, TDyn))
+        | Some family ->
+            let decl = StringMap.find family.Compiler.family_name type_decls in
+            let constructor_decl =
+              List.find
+                (fun (c : Ast.constructor_decl) -> c.ctor_name = name)
+                decl.Ast.constructors
+            in
+            match constructor_decl.ctor_fields with
+            | None ->
+                let fields = List.init arity (fun _ -> new_var ()) in
+                Forall ([], TArrow (fields, TAdt (family.family_name, [])))
+            | Some fields ->
+                let params_map, param_tys =
+                  List.fold_left
+                    (fun (map, tys) param ->
+                      if StringMap.mem param map then
+                        type_error "type parameter '%s' is duplicated" param;
+                      let ty = new_var () in
+                      (StringMap.add param ty map, tys @ [ ty ]))
+                    (StringMap.empty, []) decl.type_params
+                in
+                let field_tys =
+                  List.map (convert_type decl.type_name params_map) fields
+                in
+                let result = TAdt (decl.type_name, param_tys) in
+                let quantified =
+                  IntSet.elements (free_vars (TArrow (field_tys, result)))
+                in
+                Forall (quantified, TArrow (field_tys, result)))
+  in
   let table = Hashtbl.create 32 in
   Compiler.ConstructorMap.iter
     (fun name arity ->
-      match name with
-      | "Z" -> Hashtbl.replace table name { ctor_fields = []; ctor_result = TNat }
-      | "S" -> Hashtbl.replace table name { ctor_fields = [ TNat ]; ctor_result = TNat }
-      | _ -> (
-          match Compiler.ConstructorMap.find_opt name families with
-          | Some family ->
-              let result = TAdt family.Compiler.family_name in
-              let fields = List.init arity (fun _ -> new_var ()) in
-              Hashtbl.replace table name { ctor_fields = fields; ctor_result = result }
-          | None ->
-              if not allow_undeclared_constructors then
-                type_error
-                  "undeclared constructor '%s' (declare it in a 'data' block, or run with --allow-undeclared-constructors)"
-                  name;
-              let fields = List.init arity (fun _ -> new_var ()) in
-              Hashtbl.replace table name { ctor_fields = fields; ctor_result = TDyn }))
+      Hashtbl.replace table name { ctor_scheme = constructor_scheme name arity })
     constructors;
   table
 
 let lookup_constructor ctors name =
   match Hashtbl.find_opt ctors name with
-  | Some info -> info
   | None -> type_error "unknown constructor '%s'" name
+  | Some { ctor_scheme } -> (
+      match instantiate ctor_scheme with
+      | TArrow (fields, result) -> (fields, result)
+      | _ -> assert false)
 
 let check_arity what name expected actual =
   if expected <> actual then
-    type_error "%s '%s' expects %d argument(s) but got %d" what name expected actual
+    type_error "%s '%s' expects %d argument(s) but got %d" what name expected
+      actual
 
 (* ---- Environments ------------------------------------------------------ *)
-(* A single unified environment maps every in-scope name -- lambda
-   parameters, `let`/`dup` binders, and top-level functions alike -- to a
-   type scheme, so that lexical shadowing (e.g. a `let` re-binding a
-   lambda parameter) behaves correctly regardless of which kind of binder
-   introduced the name. Monomorphic bindings are simply schemes with no
-   quantified variables. *)
-
-type env = scheme StringMap.t
 
 let env_free_vars (env : env) =
   StringMap.fold
@@ -116,8 +141,6 @@ let env_free_vars (env : env) =
 let bind_mono name ty env = StringMap.add name (Forall ([], ty)) env
 
 (* ---- Pattern typing ----------------------------------------------------- *)
-(* Returns the type the pattern matches against, plus the list of
-   variables it binds (name, type). *)
 
 let rec infer_pattern ctors (pattern : Ast.pattern) : ty * (string * ty) list =
   match pattern with
@@ -132,8 +155,8 @@ let rec infer_pattern ctors (pattern : Ast.pattern) : ty * (string * ty) list =
       unify inner_ty TNat;
       (TNat, binds)
   | Ast.PConstr (name, args) ->
-      let info = lookup_constructor ctors name in
-      check_arity "constructor" name (List.length info.ctor_fields) (List.length args);
+      let fields, result = lookup_constructor ctors name in
+      check_arity "constructor" name (List.length fields) (List.length args);
       let binds =
         List.fold_left2
           (fun acc arg field_ty ->
@@ -141,15 +164,23 @@ let rec infer_pattern ctors (pattern : Ast.pattern) : ty * (string * ty) list =
             (try unify arg_ty field_ty
              with Type_error msg -> type_error "in pattern '%s': %s" name msg);
             acc @ sub_binds)
-          [] args info.ctor_fields
+          [] args fields
       in
-      (info.ctor_result, binds)
+      (result, binds)
 
 (* ---- Expression typing --------------------------------------------------- *)
+
+let ordinal index =
+  match index with
+  | 1 -> "first"
+  | 2 -> "second"
+  | 3 -> "third"
+  | n -> Printf.sprintf "argument %d" n
 
 let rec infer_expr ctors (env : env) (expr : Ast.expr) : ty =
   match expr with
   | Ast.Int _ -> TNat
+  | Ast.String _ -> TString
   | Ast.Var name -> (
       match StringMap.find_opt name env with
       | Some scheme -> instantiate scheme
@@ -159,15 +190,16 @@ let rec infer_expr ctors (env : env) (expr : Ast.expr) : ty =
       (try unify t TNat with Type_error msg -> type_error "in succ(...): %s" msg);
       TNat
   | Ast.Constr (name, args) ->
-      let info = lookup_constructor ctors name in
-      check_arity "constructor" name (List.length info.ctor_fields) (List.length args);
+      let fields, result = lookup_constructor ctors name in
+      check_arity "constructor" name (List.length fields) (List.length args);
       List.iter2
         (fun arg field_ty ->
           let arg_ty = infer_expr ctors env arg in
           try unify arg_ty field_ty
           with Type_error msg -> type_error "in constructor '%s': %s" name msg)
-        args info.ctor_fields;
-      info.ctor_result
+        args fields;
+      result
+  | Ast.Primitive (name, args) -> infer_primitive ctors env name args
   | Ast.Let (name, value, body) ->
       let value_ty = infer_expr ctors env value in
       let scheme = generalize (env_free_vars env) value_ty in
@@ -188,20 +220,13 @@ let rec infer_expr ctors (env : env) (expr : Ast.expr) : ty =
       invalid_arg
         "Type_checker.infer_expr: unexpected Closure node (type-check before closure \
          conversion)"
-  | Ast.Apply (Ast.Var "add", args) when not (StringMap.mem "add" env) -> (
-      match args with
-      | [ lhs; rhs ] ->
-          let unify_arg which e =
-            let t = infer_expr ctors env e in
-            try unify t TNat
-            with Type_error msg -> type_error "'add' %s argument: %s" which msg
-          in
-          unify_arg "first" lhs;
-          unify_arg "second" rhs;
-          TNat
-      | _ -> type_error "'add' expects exactly 2 arguments")
-  | Ast.Apply (Ast.Var name, _) when not (StringMap.mem name env) ->
-      type_error "undefined function '%s'" name
+  | Ast.Match _ ->
+      invalid_arg
+        "Type_checker.infer_expr: unexpected Match node (desugar before type-checking)"
+  | Ast.Apply (Ast.Var name, args) when not (StringMap.mem name env) -> (
+      match Primitives.of_name name with
+      | Some _ -> infer_primitive ctors env name args
+      | None -> type_error "undefined function '%s'" name)
   | Ast.Apply (callee, args) ->
       let callee_ty = infer_expr ctors env callee in
       let arg_tys = List.map (infer_expr ctors env) args in
@@ -210,7 +235,28 @@ let rec infer_expr ctors (env : env) (expr : Ast.expr) : ty =
        with Type_error msg -> type_error "in function application: %s" msg);
       ret_ty
 
-(* ---- Top-level mutually-recursive function group -------------------------- *)
+and infer_primitive ctors env name args =
+  let prim =
+    match Primitives.of_name name with
+    | Some prim -> prim
+    | None -> type_error "unknown primitive '%s'" name
+  in
+  let expected_args = Primitives.arg_types prim in
+  let expected_count = List.length expected_args in
+  let actual_count = List.length args in
+  if expected_count <> actual_count then
+    type_error "'%s' expects exactly %d argument(s), got %d" name
+      expected_count actual_count;
+  List.iteri
+    (fun index (arg, expected_ty) ->
+      let actual_ty = infer_expr ctors env arg in
+      try unify actual_ty expected_ty
+      with Type_error msg ->
+        type_error "'%s' %s argument: %s" name (ordinal (index + 1)) msg)
+    (List.combine args expected_args);
+  Primitives.result_type prim
+
+(* ---- Top-level mutually-recursive function groups ------------------------ *)
 
 type group_entry = { fn_name : string; fn_ty : ty; clauses : Ast.definition list }
 
@@ -254,15 +300,18 @@ let check_clause ctors env0 (group : group_entry) (clause : Ast.definition) =
           with Type_error msg ->
             type_error "function '%s', argument %d: %s" group.fn_name (i + 1) msg)
         param_tys;
+      let bound_in_clause = ref StringSet.empty in
       let env =
         List.fold_left
           (fun env (_, binds) ->
             List.fold_left
               (fun env (name, ty) ->
-                if StringMap.mem name env && not (StringMap.mem name env0) then
+                if StringSet.mem name !bound_in_clause then
                   type_error "in function '%s': parameter '%s' is bound more than once"
                     group.fn_name name
-                else bind_mono name ty env)
+                else (
+                  bound_in_clause := StringSet.add name !bound_in_clause;
+                  bind_mono name ty env))
               env binds)
           env0 pattern_infos
       in
@@ -275,19 +324,22 @@ let check_clause ctors env0 (group : group_entry) (clause : Ast.definition) =
 
 let rec expr_refs names (expr : Ast.expr) acc =
   match expr with
-  | Ast.Int _ -> acc
+  | Ast.Int _ | Ast.String _ -> acc
   | Ast.Var name -> if StringSet.mem name names then StringSet.add name acc else acc
   | Ast.Succ inner -> expr_refs names inner acc
-  | Ast.Constr (_, args) -> List.fold_left (fun a e -> expr_refs names e a) acc args
+  | Ast.Constr (_, args) | Ast.Primitive (_, args) ->
+      List.fold_left (fun a e -> expr_refs names e a) acc args
   | Ast.Let (_, value, body) -> expr_refs names body (expr_refs names value acc)
   | Ast.Dup (value, _, _, body) -> expr_refs names body (expr_refs names value acc)
   | Ast.Drop (value, body) -> expr_refs names body (expr_refs names value acc)
   | Ast.Lambda (_, body) -> expr_refs names body acc
-  | Ast.Closure (_, _params, _captures, body) ->
-      expr_refs names body acc
+  | Ast.Closure (_, _params, _captures, body) -> expr_refs names body acc
   | Ast.Apply (callee, args) ->
       let acc = expr_refs names callee acc in
       List.fold_left (fun a e -> expr_refs names e a) acc args
+  | Ast.Match (scrutinee, arms) ->
+      let acc = expr_refs names scrutinee acc in
+      List.fold_left (fun a (_, body) -> expr_refs names body a) acc arms
 
 let group_refs names (g : group_entry) =
   List.fold_left
@@ -336,37 +388,25 @@ let sccs (groups : group_entry list) =
 
 (* ---- Top-level entry point ------------------------------------------------ *)
 
-(** Type-checks [program]. Raises [Ravel_error.Compile_error] (for
-    consistency with the rest of the compiler's error surface) if the
-    program does not type-check. On success, returns the inferred,
-    generalized type of every top-level function, in declaration order --
-    handy for tooling (see `ravel --dump-types`). *)
 let check ?(allow_undeclared_constructors = false) (program : Ast.program) :
     (string * string) list =
   try
-    let ctors = build_constructor_table ~allow_undeclared_constructors program in
+    let program = Desugar.desugar_program program in
+    let ctors =
+      build_constructor_table ~allow_undeclared_constructors program
+    in
     let groups = build_groups program.Ast.definitions in
     let group_by_name =
       List.fold_left (fun m g -> StringMap.add g.fn_name g m) StringMap.empty groups
     in
-    (* Generalize by call-graph SCC in dependency order (callees before
-       callers). Each SCC is checked with previous SCCs already generalized and
-       the current/pending SCCs still monomorphic, then generalized. This makes
-       independent functions polymorphic relative to each other while keeping
-       mutual recursion monomorphic within an SCC.
-
-       Field types of declared constructors are shared globally (see
-       [build_constructor_table]). Their current free-variable representatives
-       must not be generalized, or a value can be smuggled through a
-       constructor at one type and observed at another. Recompute after each
-       SCC check because unification may link a field var to a fresh var. *)
     let field_vars () =
       Hashtbl.fold
-        (fun _ info acc ->
-          if info.ctor_result = TDyn then acc
-          else
-            List.fold_left (fun a t -> IntSet.union a (free_vars t)) acc
-              info.ctor_fields)
+        (fun _ { ctor_scheme = Forall (bound, ty) } acc ->
+          match ty with
+          | TArrow (_, TDyn) -> acc
+          | _ ->
+              let free = IntSet.diff (free_vars ty) (IntSet.of_list bound) in
+              IntSet.union acc free)
         ctors IntSet.empty
     in
     let components = sccs groups in
@@ -392,10 +432,6 @@ let check ?(allow_undeclared_constructors = false) (program : Ast.program) :
           let pending =
             List.filter (fun g -> not (StringSet.mem g.fn_name comp_set)) pending
           in
-          (* Keep mutual-recursion SCC members monomorphic relative to each
-             other by treating vars that appear in other SCC members as
-             ambient for a given member. Single-function SCCs (including
-             self-recursive ones) still generalize normally. *)
           let comp_ambient =
             List.fold_left
               (fun acc g -> IntSet.union acc (free_vars g.fn_ty))
@@ -405,29 +441,20 @@ let check ?(allow_undeclared_constructors = false) (program : Ast.program) :
           let env =
             List.fold_left
               (fun env g ->
-                let ambient =
-                  List.fold_left
-                    (fun acc other ->
-                      if other.fn_name = g.fn_name then acc
-                      else IntSet.union acc (free_vars other.fn_ty))
-                    comp_ambient comp
-                in
-                StringMap.add g.fn_name (generalize ambient g.fn_ty) env)
+                StringMap.add g.fn_name (generalize comp_ambient g.fn_ty) env)
               env comp
           in
           (env, pending))
         (StringMap.empty, groups) components
     in
     let signatures =
-      List.map
-        (fun (g : group_entry) ->
-          (g.fn_name, scheme_to_string (StringMap.find g.fn_name env_final)))
-        groups
+      groups
+      |> List.filter_map (fun (g : group_entry) ->
+             if Desugar.is_internal_name g.fn_name then None
+             else Some (g.fn_name, scheme_to_string (StringMap.find g.fn_name env_final)))
     in
     at_pos program.Ast.main_pos (fun () ->
         ignore (infer_expr ctors env_final program.Ast.main));
-    (* Exhaustiveness is a compile-time error in the backend but it should also
-       be caught by [--check]; reuse the compiler's decision-tree check. *)
     Compiler.check_exhaustiveness program;
     signatures
   with Type_error msg -> Ravel_error.compile_error ("type error: " ^ msg)

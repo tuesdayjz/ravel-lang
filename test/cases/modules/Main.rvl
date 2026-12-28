@@ -1,0 +1,14 @@
+import Vec
+import List
+
+data Box = Box(Vec.Pair Nat Nat)
+
+def unbox(Box(Vec.Pair(a, b))) = add(a, b)
+
+let add10 = Vec.make_adder(10) in
+let swapped = Vec.swap(Vec.Pair(2, 3)) in
+let boxed = Box(swapped) in
+let from_list =
+  Vec.list_total(List.Cons(1, List.Cons(2, List.Nil)))
+in
+add(add(unbox(boxed), add10(5)), from_list)

@@ -1,0 +1,13 @@
+import List
+
+data Pair a b = Pair(a, b)
+
+def swap(Pair(a, b)) = Pair(b, a)
+
+def sum_pair(Pair(a, b)) = add(a, b)
+
+def double(x) = add(x, x)
+
+def make_adder(offset) = fun(value) = add(offset, value)
+
+def list_total(xs) = List.sum(xs)

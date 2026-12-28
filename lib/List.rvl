@@ -1,0 +1,89 @@
+# Singly-linked lists and common higher-order helpers.
+
+data List a = Nil | Cons(a, List a)
+
+def is_empty(Nil) = True
+def is_empty(Cons(_, _)) = False
+
+def length(Nil) = 0
+def length(Cons(_, rest)) = succ(length(rest))
+
+def append(Nil, ys) = ys
+def append(Cons(x, xs), ys) = Cons(x, append(xs, ys))
+
+def concat(Nil) = Nil
+def concat(Cons(xs, rest)) = append(xs, concat(rest))
+
+def map(Nil, _) = Nil
+def map(Cons(x, xs), f) = Cons(f(x), map(xs, f))
+
+def flat_map(xs, f) = concat(map(xs, f))
+
+def fold(Nil, acc, _) = acc
+def fold(Cons(x, xs), acc, f) = fold(xs, f(acc, x), f)
+
+def fold_right(Nil, acc, _) = acc
+def fold_right(Cons(x, xs), acc, f) = f(x, fold_right(xs, acc, f))
+
+def sum(Nil) = 0
+def sum(Cons(x, xs)) = add(x, sum(xs))
+
+def product(Nil) = 1
+def product(Cons(x, xs)) = mul(x, product(xs))
+
+def filter(Nil, _) = Nil
+def filter(Cons(x, xs), p) =
+  if p(x) then Cons(x, filter(xs, p)) else filter(xs, p)
+
+def count(xs, p) =
+  fold(xs, 0, fun(acc, x) = if p(x) then succ(acc) else acc)
+
+def any(Nil, _) = False
+def any(Cons(x, xs), p) = if p(x) then True else any(xs, p)
+
+def all(Nil, _) = True
+def all(Cons(x, xs), p) = if p(x) then all(xs, p) else False
+
+def reverse(xs) = fold(xs, Nil, fun(acc, x) = Cons(x, acc))
+
+def head_or(Nil, fallback) = fallback
+def head_or(Cons(x, _), _) = x
+
+def tail(Nil) = Nil
+def tail(Cons(_, rest)) = rest
+
+def last_or(Nil, fallback) = fallback
+def last_or(Cons(x, rest), _) =
+  match rest with
+  | Nil -> x
+  | Cons(_, _) -> last_or(rest, x)
+
+def nth_or(Nil, _, fallback) = fallback
+def nth_or(Cons(x, _), 0, _) = x
+def nth_or(Cons(_, rest), succ(n), fallback) = nth_or(rest, n, fallback)
+
+def take(0, _) = Nil
+def take(succ(_), Nil) = Nil
+def take(succ(n), Cons(x, xs)) = Cons(x, take(n, xs))
+
+def skip(0, xs) = xs
+def skip(succ(_), Nil) = Nil
+def skip(succ(n), Cons(_, xs)) = skip(n, xs)
+
+def range(start, stop) =
+  if lt(start, stop) then Cons(start, range(succ(start), stop))
+  else Nil
+
+def replicate(0, _) = Nil
+def replicate(succ(n), value) = Cons(value, replicate(n, value))
+
+def zip_with(Nil, _, _) = Nil
+def zip_with(Cons(_, _), Nil, _) = Nil
+def zip_with(Cons(x, xs), Cons(y, ys), f) =
+  Cons(f(x, y), zip_with(xs, ys, f))
+
+def intersperse(_, Nil) = Nil
+def intersperse(sep, Cons(x, rest)) =
+  match rest with
+  | Nil -> Cons(x, Nil)
+  | Cons(_, _) -> Cons(x, Cons(sep, intersperse(sep, rest)))

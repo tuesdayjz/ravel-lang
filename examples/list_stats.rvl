@@ -1,0 +1,35 @@
+# Summarizing a list with the standard List, Option, Math, and String modules.
+
+import List
+import Option
+import Math
+import String
+
+def list_max(values) =
+  List.fold(
+    values,
+    Option.None,
+    fun(best, value) =
+      match best with
+      | Option.None -> Option.Some(value)
+      | Option.Some(current) -> Option.Some(Math.max(current, value))
+  )
+
+let scores = List.Cons(12, List.Cons(18, List.Cons(7, List.Cons(15, List.Nil)))) in
+let curved = List.map(scores, fun(score) = score + 2) in
+let total = List.sum(curved) in
+let count = List.length(curved) in
+let best = Option.get_or(list_max(curved), 0) in
+let summary =
+  concat(
+    "count=",
+    concat(
+      show_nat(count),
+      concat(
+        " total=",
+        concat(show_nat(total), concat(" best=", show_nat(best)))
+      )
+    )
+  )
+in
+String.print_line(summary)

@@ -1,0 +1,3 @@
+import Base
+
+def twice_color(color) = Base.flip(Base.flip(color))

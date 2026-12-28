@@ -4,7 +4,7 @@ PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
 DESTDIR ?=
 
-.PHONY: all deps build test install uninstall clean
+.PHONY: all deps build test install uninstall clean ravel ravel_test
 
 all: ravel
 
@@ -16,11 +16,11 @@ build:
 
 ravel:
 	$(DUNE) build src/main.exe
-	cp _build/default/src/main.exe $@
+	install -m 755 _build/default/src/main.exe $@
 
 ravel_test:
 	$(DUNE) build test/test_main.exe
-	cp _build/default/test/test_main.exe $@
+	install -m 755 _build/default/test/test_main.exe $@
 
 test:
 	$(DUNE) runtest

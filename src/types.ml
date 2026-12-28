@@ -14,8 +14,8 @@ module IntSet = Set.Make (Int)
 
 type ty =
   | TNat
-      (** The built-in unary natural number type (Ravel's [Z]/[S], written
-          [0]/[succ(...)] in source). *)
+      (** The built-in natural number type. Values are native [int] payloads
+          in the net; source still writes [0]/[succ(...)]. *)
   | TVar of tvar ref
   | TArrow of ty list * ty
       (** A function type. Ravel's [fun(x1,...,xn) = e] and its [Apply]
@@ -24,10 +24,11 @@ type ty =
           [Compiler.apply_symbol]/[closure_symbol]), so a single
           multi-argument arrow is a more faithful model than curried
           single-argument arrows. *)
-  | TAdt of string
-      (** A nominal, non-parametric algebraic data type, named after a
-          [data] declaration's type name (or "Nat" for the built-in
-          family). *)
+  | TAdt of string * ty list
+      (** A nominal algebraic data type with type arguments, named after a
+          [data] declaration (qualified with the module name when imported). *)
+  | TString
+      (** The built-in string type. *)
   | TDyn
       (** Escape hatch for constructor families that were never declared
           with a [data] block. Ravel's compiler only checks arity
@@ -78,17 +79,32 @@ let rec prune t =
 
 (* ---- Rendering (for error messages) ---------------------------------- *)
 
-let rec to_string t =
+let needs_parens t =
+  match prune t with
+  | TArrow _ | TAdt (_, _ :: _) -> true
+  | TNat | TString | TDyn | TVar _ | TAdt (_, []) -> false
+
+let rec render_type var_name t =
   match prune t with
   | TNat -> "Nat"
   | TDyn -> "?"
-  | TAdt name -> name
-  | TVar { contents = Unbound id } -> "'t" ^ string_of_int id
+  | TAdt (name, []) -> name
+  | TAdt (name, args) ->
+      Printf.sprintf "%s %s" name
+        (args
+        |> List.map (fun arg ->
+               let rendered = render_type var_name arg in
+               if needs_parens arg then "(" ^ rendered ^ ")" else rendered)
+        |> String.concat " ")
+  | TString -> "String"
+  | TVar { contents = Unbound id } -> var_name id
   | TVar { contents = Link _ } -> assert false
   | TArrow (args, ret) ->
       Printf.sprintf "(%s) -> %s"
-        (args |> List.map to_string |> String.concat ", ")
-        (to_string ret)
+        (args |> List.map (render_type var_name) |> String.concat ", ")
+        (render_type var_name ret)
+
+let to_string t = render_type (fun id -> "'t" ^ string_of_int id) t
 
 (* Pretty-printer for a fully generalized top-level scheme, e.g.
    [forall a b. (a -> b) -> a -> b]. This never mutates the underlying
@@ -105,29 +121,16 @@ let scheme_to_string (Forall (ids, ty)) =
       in
       Hashtbl.replace names id letter)
     ids;
-  let rec render t =
-    match prune t with
-    | TNat -> "Nat"
-    | TDyn -> "?"
-    | TAdt name -> name
-    | TVar { contents = Unbound id } -> (
-        match Hashtbl.find_opt names id with
-        | Some letter -> letter
-        | None -> "'t" ^ string_of_int id (* a still-unresolved, non-quantified var *)
-        )
-    | TVar { contents = Link _ } -> assert false
-    | TArrow (args, ret) ->
-        Printf.sprintf "(%s) -> %s"
-          (args |> List.map render |> String.concat ", ")
-          (render ret)
+  let var_name id =
+    match Hashtbl.find_opt names id with
+    | Some letter -> letter
+    | None -> "'t" ^ string_of_int id (* a still-unresolved, non-quantified var *)
   in
-  let body = render ty in
+  let body = render_type var_name ty in
   match ids with
   | [] -> body
   | _ ->
-      let quantifiers =
-        ids |> List.mapi (fun i _ -> Hashtbl.find names (List.nth ids i))
-      in
+      let quantifiers = List.map (fun id -> Hashtbl.find names id) ids in
       Printf.sprintf "forall %s. %s" (String.concat " " quantifiers) body
 
 (* ---- Free variables, instantiation, generalization -------------------- *)
@@ -137,7 +140,9 @@ let rec free_vars t =
   | TVar { contents = Unbound id } -> IntSet.singleton id
   | TArrow (args, ret) ->
       List.fold_left (fun acc a -> IntSet.union acc (free_vars a)) (free_vars ret) args
-  | TNat | TAdt _ | TDyn -> IntSet.empty
+  | TAdt (_, args) ->
+      List.fold_left (fun acc a -> IntSet.union acc (free_vars a)) IntSet.empty args
+  | TNat | TString | TDyn -> IntSet.empty
   | TVar { contents = Link _ } -> assert false
 
 let instantiate (Forall (ids, ty)) =
@@ -150,7 +155,8 @@ let instantiate (Forall (ids, ty)) =
         | TVar { contents = Unbound id } -> (
             match List.assoc_opt id mapping with Some fresh -> fresh | None -> t)
         | TArrow (args, ret) -> TArrow (List.map go args, go ret)
-        | (TNat | TAdt _ | TDyn) as t -> t
+        | TAdt (name, args) -> TAdt (name, List.map go args)
+        | (TNat | TString | TDyn) as t -> t
         | TVar { contents = Link _ } -> assert false
       in
       go ty
@@ -165,7 +171,8 @@ let rec occurs id t =
   match prune t with
   | TVar { contents = Unbound id2 } -> id = id2
   | TArrow (args, ret) -> List.exists (occurs id) args || occurs id ret
-  | TNat | TAdt _ | TDyn -> false
+  | TAdt (_, args) -> List.exists (occurs id) args
+  | TNat | TString | TDyn -> false
   | TVar { contents = Link _ } -> assert false
 
 let rec unify t1 t2 =
@@ -175,7 +182,11 @@ let rec unify t1 t2 =
     match (t1, t2) with
     | TDyn, _ | _, TDyn -> ()
     | TNat, TNat -> ()
-    | TAdt a, TAdt b when a = b -> ()
+    | TAdt (a, args1), TAdt (b, args2) when a = b ->
+        if List.length args1 <> List.length args2 then
+          type_error "type argument count mismatch: %s vs %s" (to_string t1)
+            (to_string t2)
+        else List.iter2 unify args1 args2
     | TVar ({ contents = Unbound id } as cell), other
     | other, TVar ({ contents = Unbound id } as cell) ->
         if occurs id other then

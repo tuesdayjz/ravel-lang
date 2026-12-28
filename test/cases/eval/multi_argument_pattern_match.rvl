@@ -4,6 +4,8 @@ def select(0, Cons(x, _)) = x
 
 def select(succ(x), Nil) = x
 
-def select(succ(_), Cons(_, y)) = y
+def select(succ(_), Cons(_, Nil)) = 0
 
-select(1, Cons(2, 3))
+def select(succ(_), Cons(_, Cons(y, _))) = y
+
+select(1, Cons(2, Cons(3, Nil)))

@@ -1,0 +1,99 @@
+# Persistent map from Nat keys to values, implemented as a binary search tree.
+
+import List
+import Option
+
+data Tree a = Empty | Node(Nat, a, Tree a, Tree a)
+
+def is_empty(Empty) = True
+def is_empty(Node(_, _, _, _)) = False
+
+def insert(Empty, key, value) = Node(key, value, Empty, Empty)
+def insert(Node(node_key, node_value, left, right), key, value) =
+  if eq(key, node_key) then Node(node_key, value, left, right)
+  else if lt(key, node_key) then
+    Node(node_key, node_value, insert(left, key, value), right)
+  else
+    Node(node_key, node_value, left, insert(right, key, value))
+
+def lookup(Empty, _) = Option.None
+def lookup(Node(node_key, node_value, left, right), key) =
+  if eq(key, node_key) then Option.Some(node_value)
+  else if lt(key, node_key) then lookup(left, key)
+  else lookup(right, key)
+
+def get_or(tree, key, fallback) = Option.get_or(lookup(tree, key), fallback)
+
+def contains(tree, key) = Option.is_some(lookup(tree, key))
+
+def size(Empty) = 0
+def size(Node(_, _, left, right)) =
+  add(succ(size(left)), size(right))
+
+def height(Empty) = 0
+def height(Node(_, _, left, right)) =
+  let lh = height(left) in
+  let rh = height(right) in
+  succ(if lt(lh, rh) then rh else lh)
+
+def keys(Empty) = List.Nil
+def keys(Node(node_key, _, left, right)) =
+  List.append(keys(left), List.Cons(node_key, keys(right)))
+
+def values(Empty) = List.Nil
+def values(Node(_, node_value, left, right)) =
+  List.append(values(left), List.Cons(node_value, values(right)))
+
+def map_values(Empty, _) = Empty
+def map_values(Node(node_key, node_value, left, right), f) =
+  Node(node_key, f(node_value), map_values(left, f), map_values(right, f))
+
+def update(Empty, _, _) = Empty
+def update(Node(node_key, node_value, left, right), key, f) =
+  if eq(key, node_key) then Node(node_key, f(node_value), left, right)
+  else if lt(key, node_key) then
+    Node(node_key, node_value, update(left, key, f), right)
+  else
+    Node(node_key, node_value, left, update(right, key, f))
+
+def min_key(Empty) = Option.None
+def min_key(Node(node_key, _, left, _)) =
+  match left with
+  | Empty -> Option.Some(node_key)
+  | Node(_, _, _, _) -> min_key(left)
+
+def max_key(Empty) = Option.None
+def max_key(Node(node_key, _, _, right)) =
+  match right with
+  | Empty -> Option.Some(node_key)
+  | Node(_, _, _, _) -> max_key(right)
+
+def fold(Empty, acc, _) = acc
+def fold(Node(node_key, node_value, left, right), acc, f) =
+  let left_acc = fold(left, acc, f) in
+  let mid_acc = f(left_acc, node_key, node_value) in
+  fold(right, mid_acc, f)
+
+def merge(left, right) =
+  fold(right, left, fun(acc, key, value) = insert(acc, key, value))
+
+def delete(Empty, _) = Empty
+def delete(Node(node_key, node_value, left, right), key) =
+  if eq(key, node_key) then
+    match left with
+    | Empty -> right
+    | Node(_, _, _, _) ->
+        match right with
+        | Empty -> left
+        | Node(_, _, _, _) ->
+            match min_key(right) with
+            | Option.None -> left
+            | Option.Some(succ_key) ->
+                match lookup(right, succ_key) with
+                | Option.None -> left
+                | Option.Some(succ_val) ->
+                    Node(succ_key, succ_val, left, delete(right, succ_key))
+  else if lt(key, node_key) then
+    Node(node_key, node_value, delete(left, key), right)
+  else
+    Node(node_key, node_value, left, delete(right, key))

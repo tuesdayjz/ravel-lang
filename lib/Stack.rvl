@@ -1,0 +1,34 @@
+# Last-in, first-out stack backed by a list.
+
+import List
+import Option
+
+data Stack a = Stack(List.List a)
+
+def from_list(items) = Stack(items)
+
+def to_list(Stack(items)) = items
+
+def is_empty(Stack(items)) = List.is_empty(items)
+
+def size(Stack(items)) = List.length(items)
+
+def push(Stack(items), value) = Stack(List.Cons(value, items))
+
+def push_all(stack, items) =
+  List.fold(items, stack, fun(acc, value) = push(acc, value))
+
+def peek(Stack(List.Nil)) = Option.None
+def peek(Stack(List.Cons(value, _))) = Option.Some(value)
+
+def drop(Stack(List.Nil)) = Stack(List.Nil)
+def drop(Stack(List.Cons(_, rest))) = Stack(rest)
+
+def map(Stack(items), f) = Stack(List.map(items, f))
+
+def reverse(Stack(items)) = Stack(List.reverse(items))
+
+def contains_nat(Stack(items), target) =
+  List.any(items, fun(value) = eq(value, target))
+
+def clear(Stack(items)) = Stack(List.take(0, items))

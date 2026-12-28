@@ -1,0 +1,17 @@
+# A small geometry module made only of ordinary data and function declarations.
+
+import List
+
+data Shape = Circle(Nat) | Rectangle(Nat, Nat)
+
+def area(Circle(radius)) = 3 * radius * radius
+
+def area(Rectangle(width, height)) = width * height
+
+def scaled(shape, factor) =
+  match shape with
+  | Circle(radius) -> Circle(radius * factor)
+  | Rectangle(width, height) -> Rectangle(width * factor, height * factor)
+
+def total_area(shapes) =
+  List.fold(shapes, 0, fun(total, shape) = total + area(shape))

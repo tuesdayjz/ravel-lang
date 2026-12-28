@@ -1,0 +1,3 @@
+import String
+
+String.print_line(concat("rav", concat("el", concat("=", show_nat(42)))))

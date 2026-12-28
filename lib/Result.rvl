@@ -1,0 +1,33 @@
+# Success-or-error values.
+
+data Result a e = Ok(a) | Err(e)
+
+def map(Ok(value), f) = Ok(f(value))
+def map(Err(error), _) = Err(error)
+
+def map_err(Ok(value), _) = Ok(value)
+def map_err(Err(error), f) = Err(f(error))
+
+def bind(Ok(value), f) = f(value)
+def bind(Err(error), _) = Err(error)
+
+def get_or(Ok(value), _) = value
+def get_or(Err(_), fallback) = fallback
+
+def get_err_or(Ok(_), fallback) = fallback
+def get_err_or(Err(error), _) = error
+
+def or_else(Ok(value), _) = Ok(value)
+def or_else(Err(_), fallback) = fallback
+
+def fold(Ok(value), on_ok, _) = on_ok(value)
+def fold(Err(error), _, on_err) = on_err(error)
+
+def flatten(Ok(inner)) = inner
+def flatten(Err(error)) = Err(error)
+
+def is_ok(Ok(_)) = True
+def is_ok(Err(_)) = False
+
+def is_err(Ok(_)) = False
+def is_err(Err(_)) = True

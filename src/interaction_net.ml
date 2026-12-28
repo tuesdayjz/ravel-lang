@@ -6,33 +6,62 @@ end)
 
 module IntMap = Map.Make (Int)
 
+module PairSet = Set.Make (struct
+  type t = int * int
+
+  let compare = compare
+end)
+
 type port = int * int
 
 type dup_label = int
 
 type agent_identity = Named of string | Dup of dup_label
 
-type agent = { symbol : agent_identity; arity : int }
+type agent_payload = PNone | PNat of int | PString of string
 
-type value = VConstr of string * value list
+type agent = { symbol : agent_identity; arity : int; payload : agent_payload }
+
+type value =
+  | VConstr of string * value list
+  | VNat of int
+  | VString of string
 
 type net = {
   agents : agent IntMap.t;
   wires : port PortMap.t;
+  active : PairSet.t;
+  output : string list; (** printed chunks, stored in reverse order *)
   next_id : int;
   next_dup_label : dup_label;
 }
 
 let empty_net =
-  { agents = IntMap.empty; wires = PortMap.empty; next_id = 0; next_dup_label = 0 }
+  {
+    agents = IntMap.empty;
+    wires = PortMap.empty;
+    active = PairSet.empty;
+    output = [];
+    next_id = 0;
+    next_dup_label = 0;
+  }
 
-let add_agent symbol arity net =
+let canonical_pair a b = if a < b then (a, b) else (b, a)
+
+let active_pair_for_port net ((aid, slot) as port) =
+  if slot <> 0 then None
+  else
+    match PortMap.find_opt port net.wires with
+    | Some (bid, 0) when aid <> bid -> Some (canonical_pair aid bid)
+    | _ -> None
+
+let add_agent ?(payload = PNone) symbol arity net =
   if arity < 0 then invalid_arg "agent arity must be non-negative";
   let id = net.next_id in
   let net =
     {
       net with
-      agents = IntMap.add id { symbol; arity } net.agents;
+      agents = IntMap.add id { symbol; arity; payload } net.agents;
       next_id = id + 1;
     }
   in
@@ -54,31 +83,62 @@ let new_dup_agent net =
   let label, net = fresh_dup_label net in
   new_labeled_dup_agent label net
 
-(* Short aliases intended for compiler code.  The longer names make the fact
-   that these functions allocate agents (rather than labels alone) explicit. *)
+(* Short aliases intended for compiler code. *)
 let new_dup = new_dup_agent
 let new_labeled_dup = new_labeled_dup_agent
 
-let new_agent symbol arity net =
+let new_agent ?(payload = PNone) symbol arity net =
   if symbol = "Dup" then
     if arity = 2 then new_dup_agent net
     else invalid_arg "new_agent: Dup always has arity 2; use new_dup_agent"
-  else add_agent (Named symbol) arity net
+  else add_agent ~payload (Named symbol) arity net
+
+let new_nat n net =
+  if n < 0 then invalid_arg "new_nat expects a non-negative integer";
+  new_agent ~payload:(PNat n) "Nat" 0 net
+
+let new_string text net = new_agent ~payload:(PString text) "String" 0 net
 
 let connect p1 p2 net =
-  { net with wires = net.wires |> PortMap.add p1 p2 |> PortMap.add p2 p1 }
+  let active = net.active in
+  let active =
+    match active_pair_for_port net p1 with
+    | Some pair -> PairSet.remove pair active
+    | None -> active
+  in
+  let active =
+    match active_pair_for_port net p2 with
+    | Some pair -> PairSet.remove pair active
+    | None -> active
+  in
+  let active =
+    match (p1, p2) with
+    | (a, 0), (b, 0) when a <> b -> PairSet.add (canonical_pair a b) active
+    | _ -> active
+  in
+  {
+    net with
+    wires = net.wires |> PortMap.add p1 p2 |> PortMap.add p2 p1;
+    active;
+  }
 
 let remove_agent id net =
   let a = IntMap.find id net.agents in
+  let active =
+    match PortMap.find_opt (id, 0) net.wires with
+    | Some (other, 0) when other <> id ->
+        PairSet.remove (canonical_pair id other) net.active
+    | _ -> net.active
+  in
   let wires =
     List.fold_left
       (fun w slot -> PortMap.remove (id, slot) w)
       net.wires
       (List.init (a.arity + 1) Fun.id)
   in
-  { net with agents = IntMap.remove id net.agents; wires }
+  { net with agents = IntMap.remove id net.agents; wires; active }
 
-type rule = port list -> port list -> net -> net
+type rule = agent -> agent -> port list -> port list -> net -> net
 
 type rulebook = {
   ordinary_rules : (string * string, rule) Hashtbl.t;
@@ -86,7 +146,7 @@ type rulebook = {
 }
 
 let create_rulebook () : rulebook =
-  { ordinary_rules = Hashtbl.create 32; value_symbols = Hashtbl.create 32 }
+  { ordinary_rules = Hashtbl.create 64; value_symbols = Hashtbl.create 64 }
 
 let def_rule rules s1 s2 (f : rule) =
   if s1 = "Dup" || s2 = "Dup" then
@@ -94,8 +154,8 @@ let def_rule rules s1 s2 (f : rule) =
       "def_rule: Dup is runtime-labeled; use install_value_rules for structural duplication";
   Hashtbl.replace rules.ordinary_rules (s1, s2) f;
   if s1 <> s2 then
-    Hashtbl.replace rules.ordinary_rules (s2, s1)
-      (fun ifc2 ifc1 net -> f ifc1 ifc2 net)
+    Hashtbl.replace rules.ordinary_rules (s2, s1) (fun a b ifc1 ifc2 net ->
+        f b a ifc2 ifc1 net)
 
 let erase_port port net =
   let e, net = new_agent "Era" 0 net in
@@ -112,47 +172,137 @@ let install_value_rules rules name arity =
            "install_value_rules: %s was already registered with arity %d (not %d)"
            name registered_arity arity)
   | _ -> Hashtbl.replace rules.value_symbols name arity);
-  def_rule rules name "Era" (fun ifcValue _ifcEra net ->
+  def_rule rules name "Era" (fun _value _era ifcValue _ifcEra net ->
       List.fold_left (fun net field -> erase_port field net) net ifcValue)
 
-(* Constructor values are one instance of the generic structural-value API. *)
 let install_constructor_rules = install_value_rules
 let register_value_symbol = install_value_rules
 
-let install_builtin_rules rules =
-  def_rule rules "Z" "Add" (fun _ifcZ ifcAdd net ->
-      match ifcAdd with
-      | [ y; r ] -> connect y r net
+let max_nat = max_int
+
+let checked_add a b =
+  if a < 0 || b < 0 then invalid_arg "checked_add: negative natural";
+  if a > max_nat - b then
+    Ravel_error.runtime_error "natural overflow in addition";
+  a + b
+
+let checked_mul a b =
+  if a < 0 || b < 0 then invalid_arg "checked_mul: negative natural";
+  if a <> 0 && b > max_nat / a then
+    Ravel_error.runtime_error "natural overflow in multiplication";
+  a * b
+
+let install_nat_rules rules =
+  install_value_rules rules "Nat" 0;
+  install_value_rules rules "String" 0;
+  install_value_rules rules "True" 0;
+  install_value_rules rules "False" 0;
+  def_rule rules "Nat" "Succ" (fun nat _succ ifcNat ifcSucc net ->
+      match (nat.payload, ifcNat, ifcSucc) with
+      | PNat n, [], [ result ] ->
+          let result_agent, net = new_nat (checked_add n 1) net in
+          connect (result_agent, 0) result net
       | _ -> assert false);
-  def_rule rules "S" "Add" (fun ifcS ifcAdd net ->
-      match (ifcS, ifcAdd) with
-      | [ x' ], [ y; r ] ->
-          let s_id, net = new_agent "S" 1 net in
-          let add_id, net = new_agent "Add" 2 net in
-          net
-          |> connect (s_id, 0) r
-          |> connect (add_id, 0) x'
-          |> connect (add_id, 1) y
-          |> connect (add_id, 2) (s_id, 1)
+  def_rule rules "Nat" "Add" (fun nat _add ifcNat ifcAdd net ->
+      match (nat.payload, ifcNat, ifcAdd) with
+      | PNat n, [], [ rhs; result ] ->
+          if n = 0 then connect rhs result net
+          else
+            let pending, net =
+              new_agent ~payload:(PNat n) "$AddConst" 1 net
+            in
+            net |> connect (pending, 0) rhs |> connect (pending, 1) result
       | _ -> assert false);
-  install_value_rules rules "Z" 0;
-  install_value_rules rules "S" 1
+  def_rule rules "Nat" "$AddConst" (fun nat pending ifcNat ifcPending net ->
+      match (nat.payload, pending.payload, ifcNat, ifcPending) with
+      | PNat n, PNat m, [], [ result ] ->
+          let result_agent, net = new_nat (checked_add m n) net in
+          connect (result_agent, 0) result net
+      | _ -> assert false);
+  def_rule rules "Nat" "Mul" (fun nat _mul ifcNat ifcMul net ->
+      match (nat.payload, ifcNat, ifcMul) with
+      | PNat n, [], [ rhs; result ] ->
+          if n = 0 then
+            let zero, net = new_nat 0 net in
+            connect (zero, 0) result net |> fun net -> erase_port rhs net
+          else
+            let pending, net =
+              new_agent ~payload:(PNat n) "$MulConst" 1 net
+            in
+            net |> connect (pending, 0) rhs |> connect (pending, 1) result
+      | _ -> assert false);
+  def_rule rules "Nat" "$MulConst" (fun nat pending ifcNat ifcPending net ->
+      match (nat.payload, pending.payload, ifcNat, ifcPending) with
+      | PNat n, PNat m, [], [ result ] ->
+          let result_agent, net = new_nat (checked_mul m n) net in
+          connect (result_agent, 0) result net
+      | _ -> assert false);
+  let install_comparison symbol predicate =
+    def_rule rules "Nat" symbol (fun nat _op ifcNat ifcOp net ->
+        match (nat.payload, ifcNat, ifcOp) with
+        | PNat n, [], [ rhs; result ] ->
+            let pending, net =
+              new_agent ~payload:(PNat n) ("$" ^ symbol ^ "Const") 1 net
+            in
+            net |> connect (pending, 0) rhs |> connect (pending, 1) result
+        | _ -> assert false);
+    def_rule rules "Nat" ("$" ^ symbol ^ "Const")
+      (fun nat pending ifcNat ifcPending net ->
+        match (nat.payload, pending.payload, ifcNat, ifcPending) with
+        | PNat m, PNat n, [], [ result ] ->
+            let bool_name = if predicate n m then "True" else "False" in
+            let bool, net = new_agent bool_name 0 net in
+            connect (bool, 0) result net
+        | _ -> assert false)
+  in
+  install_comparison "Eq" ( = );
+  install_comparison "Lt" ( < );
+  def_rule rules "Nat" "ShowNat" (fun nat _show ifcNat ifcShow net ->
+      match (nat.payload, ifcNat, ifcShow) with
+      | PNat n, [], [ result ] ->
+          let string, net = new_string (string_of_int n) net in
+          connect (string, 0) result net
+      | _ -> assert false);
+  def_rule rules "String" "Print" (fun string _print ifcString ifcPrint net ->
+      match (string.payload, ifcString, ifcPrint) with
+      | PString text, [], [ result ] ->
+          let zero, net = new_nat 0 net in
+          let net = connect (zero, 0) result net in
+          { net with output = text :: net.output }
+      | _ -> assert false);
+  def_rule rules "String" "Concat" (fun string _concat ifcString ifcConcat net ->
+      match (string.payload, ifcString, ifcConcat) with
+      | PString prefix, [], [ rhs; result ] ->
+          let pending, net =
+            new_agent ~payload:(PString prefix) "$ConcatConst" 1 net
+          in
+          net |> connect (pending, 0) rhs |> connect (pending, 1) result
+      | _ -> assert false);
+  def_rule rules "String" "$ConcatConst"
+    (fun string pending ifcString ifcPending net ->
+      match (string.payload, pending.payload, ifcString, ifcPending) with
+      | PString suffix, PString prefix, [], [ result ] ->
+          let string, net = new_string (prefix ^ suffix) net in
+          connect (string, 0) result net
+      | _ -> assert false)
+
+let install_builtin_rules rules = install_nat_rules rules
 
 let base_rulebook () =
   let rules = create_rulebook () in
   install_builtin_rules rules;
   rules
 
-let structural_dup_rule name arity label ifcValue ifcDup net =
+let structural_dup_rule name arity payload label ifcValue ifcDup net =
   match ifcDup with
   | [ o1; o2 ] ->
       if List.length ifcValue <> arity then
         failwith
           (Printf.sprintf
-             "registered value %s/%d encountered with %d auxiliary ports" name arity
-             (List.length ifcValue));
-      let v1, net = new_agent name arity net in
-      let v2, net = new_agent name arity net in
+             "registered value %s/%d encountered with %d auxiliary ports" name
+             arity (List.length ifcValue));
+      let v1, net = new_agent ~payload name arity net in
+      let v2, net = new_agent ~payload name arity net in
       let net = net |> connect (v1, 0) o1 |> connect (v2, 0) o2 in
       let rec duplicate_fields slot fields net =
         match fields with
@@ -170,12 +320,12 @@ let structural_dup_rule name arity label ifcValue ifcDup net =
       duplicate_fields 1 ifcValue net
   | _ -> assert false
 
-let annihilate_dups ifc1 ifc2 net =
+let annihilate_dups _a _b ifc1 ifc2 net =
   match (ifc1, ifc2) with
   | [ x1; x2 ], [ y1; y2 ] -> net |> connect x1 y1 |> connect x2 y2
   | _ -> assert false
 
-let commute_dups label1 label2 ifc1 ifc2 net =
+let commute_dups label1 label2 _a _b ifc1 ifc2 net =
   match (ifc1, ifc2) with
   | [ x1; x2 ], [ y1; y2 ] ->
       let across_x1, net = new_labeled_dup_agent label2 net in
@@ -202,52 +352,60 @@ let dynamic_rule rules a b =
   | Named s1, Named s2 -> Hashtbl.find_opt rules.ordinary_rules (s1, s2)
   | Named name, Dup label -> (
       match Hashtbl.find_opt rules.value_symbols name with
-      | Some arity -> Some (structural_dup_rule name arity label)
+      | Some arity ->
+          Some
+            (fun value _dup ifcValue ifcDup net ->
+              structural_dup_rule name arity value.payload label ifcValue
+                ifcDup net)
       | None -> None)
   | Dup label, Named name -> (
       match Hashtbl.find_opt rules.value_symbols name with
       | Some arity ->
-          Some (fun ifcDup ifcValue net ->
-              structural_dup_rule name arity label ifcValue ifcDup net)
+          Some
+            (fun _dup value ifcDup ifcValue net ->
+              structural_dup_rule name arity value.payload label ifcValue
+                ifcDup net)
       | None -> None)
   | Dup label1, Dup label2 ->
       if label1 = label2 then Some annihilate_dups
       else Some (commute_dups label1 label2)
 
-let find_all_active_pairs net =
-  IntMap.fold
-    (fun aid _ acc ->
-      match PortMap.find_opt (aid, 0) net.wires with
-      | Some (bid, 0) when aid < bid -> (aid, bid) :: acc
-      | _ -> acc)
-    net.agents []
+let find_all_active_pairs net = PairSet.elements net.active
+
+let pick_first pairs = List.hd pairs
+let pick_random pairs = List.nth pairs (Random.int (List.length pairs))
 
 let step ~rules ~pick net =
-  match find_all_active_pairs net with
+  (* Only pairs with a matching rule are reducible. Well-typed programs reach
+     a normal form with none left; pairs left over from an unchecked program
+     (for example a malformed primitive interaction) are treated as inert
+     stuck subterms so they cannot block readback of the rest of the net. *)
+  let candidates =
+    find_all_active_pairs net
+    |> List.filter_map (fun (a1, b1) ->
+           let a = IntMap.find a1 net.agents in
+           let b = IntMap.find b1 net.agents in
+           match dynamic_rule rules a b with
+           | None -> None
+           | Some rule -> Some (a1, b1, a, b, rule))
+  in
+  match candidates with
   | [] -> None
-  | pairs -> (
-      let a1, b1 = pick pairs in
-      let a = IntMap.find a1 net.agents in
-      let b = IntMap.find b1 net.agents in
-      match dynamic_rule rules a b with
-      | None ->
-          failwith
-            (Printf.sprintf "No rule defined for %s >< %s"
-               (string_of_agent_identity a.symbol)
-               (string_of_agent_identity b.symbol))
-      | Some rule ->
-          let ifc1 = List.init a.arity (fun i -> PortMap.find (a1, i + 1) net.wires) in
-          let ifc2 = List.init b.arity (fun i -> PortMap.find (b1, i + 1) net.wires) in
-          let net = remove_agent a1 net in
-          let net = remove_agent b1 net in
-          let fired =
-            (string_of_agent_identity a.symbol, string_of_agent_identity b.symbol)
-          in
-          Some (rule ifc1 ifc2 net, fired))
+  | _ ->
+      let a1, b1, a, b, rule = pick candidates in
+      let ifc1 =
+        List.init a.arity (fun i -> PortMap.find (a1, i + 1) net.wires)
+      in
+      let ifc2 =
+        List.init b.arity (fun i -> PortMap.find (b1, i + 1) net.wires)
+      in
+      let net = remove_agent a1 net in
+      let net = remove_agent b1 net in
+      let fired =
+        (string_of_agent_identity a.symbol, string_of_agent_identity b.symbol)
+      in
+      Some (rule a b ifc1 ifc2 net, fired)
 
-(* [run ?max_steps ~rules ~pick net] reduces the net to a normal form. When
-   [max_steps] is given, [Ravel_error.Runtime_error] is raised if another
-   interaction would be needed after that many steps have fired. *)
 let run ?max_steps ~rules ~pick net =
   let steps = ref 0 in
   let rec loop net log =
@@ -270,41 +428,39 @@ let show_log log =
   |> List.map (fun (s1, s2) -> Printf.sprintf "%s><%s" s1 s2)
   |> String.concat ", "
 
-let pick_first pairs = List.hd pairs
-let pick_random pairs = List.nth pairs (Random.int (List.length pairs))
-
-let rec build_num n net =
+let build_num n net =
   if n < 0 then invalid_arg "build_num expects a natural number"
-  else if n = 0 then new_agent "Z" 0 net
-  else
-    let rest, net = build_num (n - 1) net in
-    let s, net = new_agent "S" 1 net in
-    let net = connect (s, 1) (rest, 0) net in
-    (s, net)
+  else new_nat n net
 
 let rec readback_value net (aid, slot) =
   if slot <> 0 then failwith "readback expects a principal port";
   let a = IntMap.find aid net.agents in
-  let fields =
-    List.init a.arity (fun i -> readback_value net (PortMap.find (aid, i + 1) net.wires))
-  in
-  VConstr (string_of_agent_identity a.symbol, fields)
+  match (a.symbol, a.payload) with
+  | Named "Nat", PNat n -> VNat n
+  | Named "String", PString text -> VString text
+  | _ ->
+      let fields =
+        List.init a.arity (fun i ->
+            readback_value net (PortMap.find (aid, i + 1) net.wires))
+      in
+      VConstr (string_of_agent_identity a.symbol, fields)
 
 let rec int_of_value_opt = function
+  | VNat n -> Some n
+  | VString _ -> None
   | VConstr ("Z", []) -> Some 0
   | VConstr ("S", [ value ]) ->
       Option.map (fun n -> n + 1) (int_of_value_opt value)
-  | _ -> None
+  | VConstr _ -> None
 
 let rec value_to_string value =
-  match int_of_value_opt value with
-  | Some n -> string_of_int n
-  | None ->
-      match value with
-      | VConstr (name, []) -> name
-      | VConstr (name, fields) ->
-          Printf.sprintf "%s(%s)" name
-            (fields |> List.map value_to_string |> String.concat ", ")
+  match value with
+  | VNat n -> string_of_int n
+  | VString text -> text
+  | VConstr (name, []) -> name
+  | VConstr (name, fields) ->
+      Printf.sprintf "%s(%s)" name
+        (fields |> List.map value_to_string |> String.concat ", ")
 
 let readback net port =
   match int_of_value_opt (readback_value net port) with
@@ -320,21 +476,27 @@ let attach_root port net =
 
 let observe_root root net = PortMap.find (root, 1) net.wires
 
+let output_text net = String.concat "" (List.rev net.output)
+
 let string_of_port (aid, slot) = Printf.sprintf "%d:%d" aid slot
+
+let string_of_agent_identity_and_payload a =
+  match (a.symbol, a.payload) with
+  | Named "Nat", PNat n -> Printf.sprintf "Nat[%d]" n
+  | Named "String", PString s -> Printf.sprintf "String[%S]" s
+  | symbol, _ -> string_of_agent_identity symbol
 
 let dump_net net =
   let agents =
-    net.agents
-    |> IntMap.bindings
+    net.agents |> IntMap.bindings
     |> List.map (fun (id, agent) ->
            Printf.sprintf "%d %s/%d" id
-             (string_of_agent_identity agent.symbol)
+             (string_of_agent_identity_and_payload agent)
              agent.arity)
     |> String.concat "\n"
   in
   let wires =
-    net.wires
-    |> PortMap.bindings
+    net.wires |> PortMap.bindings
     |> List.filter (fun ((aid, slot), (bid, bslot)) ->
            aid < bid || (aid = bid && slot < bslot))
     |> List.map (fun (p1, p2) ->

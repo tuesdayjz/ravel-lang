@@ -1,0 +1,36 @@
+# Sorting over lists of naturals using built-in lt.
+
+import List
+
+def insert(x, List.Nil) = List.Cons(x, List.Nil)
+def insert(x, List.Cons(y, ys)) =
+  if lt(x, y) then List.Cons(x, List.Cons(y, ys))
+  else List.Cons(y, insert(x, ys))
+
+def insertion_sort(List.Nil) = List.Nil
+def insertion_sort(List.Cons(x, xs)) =
+  insert(x, insertion_sort(xs))
+
+def sort_desc(xs) = List.reverse(insertion_sort(xs))
+
+def is_sorted(List.Nil) = True
+def is_sorted(List.Cons(x, rest)) =
+  match rest with
+  | List.Nil -> True
+  | List.Cons(y, _) -> if lt(y, x) then False else is_sorted(rest)
+
+def merge(List.Nil, ys) = ys
+def merge(List.Cons(x, xs), List.Nil) = List.Cons(x, xs)
+def merge(List.Cons(x, xs), List.Cons(y, ys)) =
+  if lt(y, x) then List.Cons(y, merge(List.Cons(x, xs), ys))
+  else List.Cons(x, merge(xs, List.Cons(y, ys)))
+
+def dedup_sorted(List.Nil) = List.Nil
+def dedup_sorted(List.Cons(x, rest)) =
+  match rest with
+  | List.Nil -> List.Cons(x, List.Nil)
+  | List.Cons(y, ys) ->
+      if eq(x, y) then dedup_sorted(List.Cons(y, ys))
+      else List.Cons(x, dedup_sorted(List.Cons(y, ys)))
+
+def unique_sorted(xs) = dedup_sorted(insertion_sort(xs))

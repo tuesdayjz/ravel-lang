@@ -2,30 +2,27 @@
 
 This plan covers the P2 item "Formatter (`ravel fmt`) and LSP ... plus editor
 grammars" in `TODO.md`. The previous version started with the formatter; that
-was premature. The language foundations and syntax must settle first, or the
-formatter, grammars and LSP will all have to be redone.
+was premature. The P1 language foundations and syntax freeze are now
+implemented, so the formatter, grammars, and LSP can target the settled
+surface language.
 
-## Prerequisites (P1, blocking)
+## Prerequisites (P1 — completed)
 
-These are tracked in `TODO.md` and must land before milestones 1 and 3:
+The P1 prerequisites are implemented in the tree; see `TODO.md` and
+`TYPE_SYSTEM.md`:
 
-1. Type-checker soundness: declared constructor field variables must stay
-   ambient during generalization.
-2. Exhaustiveness checking inside the type checker, and a decision on the
-   `TDyn` escape hatch. Otherwise `--check` in an editor will report no error
-   for programs that fail to compile or get stuck.
-3. Call-graph SCC generalization and parametric ADTs (needed by the standard
-   library, whose signatures the LSP will show).
-4. Final syntax: P1 adds `if`/`then`/`else`, infix operators, `match`, and
-   literal sugar. Grammars and formatter rules must target the final syntax.
+1. Type-checker soundness for declared constructor fields.
+2. Exhaustiveness validation in the checker and rejection of undeclared
+   constructors by default (with the legacy `TDyn` opt-out flag).
+3. Call-graph SCC generalization, parametric ADTs, core `Bool`, and the
+   embedded standard-library modules (`lib/*.rvl`, imported with qualified
+   names).
+4. The settled syntax: `import`, parametric `data`, `if`/`then`/`else`,
+   infix operators, `match`, and string/integer literals.
 5. Expression-level positions remain out of scope (removed from P3 by an
-   earlier decision). Diagnostics will therefore point at the enclosing
-   definition or top-level expression, and hover is limited to top-level
-   names. The LSP docs must state this limitation; it is not a reason to
-   block tooling.
-
-The TextMate grammar (milestone 2a) is small and independent enough to start
-as soon as the syntax is frozen, in parallel with runtime work.
+   earlier decision). Diagnostics therefore point at the enclosing definition
+   or top-level expression, and hover is limited to top-level names. The LSP
+   docs must state this limitation; it is not a reason to block tooling.
 
 ## Constraints found in the current tree
 
@@ -37,9 +34,9 @@ as soon as the syntax is frozen, in parallel with runtime work.
 - `ravel.opam` currently depends only on `ocaml` (>= 4.13) and `dune`.
   CI builds with OCaml 4.14 and 5.2.
 - `Ast.program` records positions only for definitions and the top-level
-  expression; `Ast.to_string` does not distinguish variables from
-  zero-argument constructors, so it is not a valid test oracle for parse
-  equivalence.
+  expression. `Ast.to_string` is still not a valid test oracle for parse
+  equivalence because it loses distinctions such as variables versus
+  zero-argument constructors; compare ASTs with positions ignored instead.
 
 ## Milestone 1 — Formatter (`ravel fmt`)
 
@@ -55,8 +52,8 @@ as soon as the syntax is frozen, in parallel with runtime work.
    - spaces after commas, around `=` and `|`, no trailing whitespace;
    - keep `#` comments as full lines or trailing after a declaration;
    - final newline.
-   The layout rules must be reviewed against the post-P1 syntax (infix
-   operators and `match`) rather than the current grammar.
+   Cover the settled P1 syntax (`import`, parametric `data`, `match`,
+   `if/then/else`, and infix operators), not just the old grammar.
 3. Add a `Format` mode to the CLI (`src/cli.ml`): `--fmt` prints the formatted
    source and stops; also accept `ravel fmt FILE` as a subcommand alias.
    Formatter errors surface through the existing `Ravel_error.report`.
@@ -130,9 +127,8 @@ text produces correct columns.
 
 ## Risks / decisions to confirm
 
-- **Ordering**: soundness, exhaustiveness, SCC generalization and the syntax
-  freeze are hard prerequisites for milestones 1 and 3. Only the TextMate
-  grammar can safely start earlier, and only after the syntax is frozen.
+- **Ordering**: the P1 soundness, exhaustiveness, SCC/parametric ADT, and
+  syntax prerequisites are complete, so milestones 1–3 can proceed directly.
 - **Comment preservation** drives the token-based formatter design; without it
   we would lose the explanations in the shipped examples.
 - **`yojson` dependency** is the only new opam package; it is widely available

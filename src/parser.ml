@@ -1,5 +1,13 @@
 type state = { tokens : Token.t array; mutable index : int }
 
+type parsed = {
+  imports : string list;
+  type_definitions : Ast.type_definition list;
+  definitions : Ast.definition list;
+  main : Ast.expr option;
+  main_pos : Ravel_error.position;
+}
+
 let current st = st.tokens.(st.index)
 let current_kind st = (current st).Token.kind
 let current_pos st = (current st).Token.start_pos
@@ -18,21 +26,112 @@ let expect_ident st message =
       name
   | _ -> Ravel_error.parse_error (current_pos st) message
 
-let matches_lparen = function Token.TLParen -> true | _ -> false
+let expect_member_ident st message =
+  match current_kind st with
+  | Token.TIdent name ->
+      advance st;
+      name
+  | Token.TDrop ->
+      advance st;
+      "drop"
+  | _ -> Ravel_error.parse_error (current_pos st) message
 
-let is_constructor_name name =
+let matches_lparen = function Token.TLParen -> true | _ -> false
+let matches_rparen = function Token.TRParen -> true | _ -> false
+let matches_equal = function Token.TEqual -> true | _ -> false
+let matches_arrow = function Token.TArrow -> true | _ -> false
+
+let base_name name =
+  match String.rindex_opt name '.' with
+  | Some index -> String.sub name (index + 1) (String.length name - index - 1)
+  | None -> name
+
+let starts_uppercase name =
   String.length name > 0
   &&
   match name.[0] with
   | 'A' .. 'Z' -> true
   | _ -> false
 
+let is_constructor_name name = starts_uppercase (base_name name)
+
 let expect_constructor_name st description =
   let name = expect_ident st (Printf.sprintf "expected %s" description) in
-  if not (is_constructor_name name) then
+  if not (starts_uppercase name) then
     Ravel_error.parse_error (current_pos st)
-      (Printf.sprintf "%s '%s' must begin with an uppercase letter" description name);
+      (Printf.sprintf "%s '%s' must begin with an uppercase letter" description
+         name);
   name
+
+let parse_qualified_ident st description =
+  let first = expect_ident st (Printf.sprintf "expected %s" description) in
+  let buffer = Buffer.create (String.length first) in
+  Buffer.add_string buffer first;
+  let rec loop () =
+    match current_kind st with
+    | Token.TDot ->
+        advance st;
+        let part = expect_member_ident st "expected identifier after '.'" in
+        Buffer.add_char buffer '.';
+        Buffer.add_string buffer part;
+        loop ()
+    | _ -> Buffer.contents buffer
+  in
+  loop ()
+
+let rec parse_pattern_application_after_name st name =
+  if name = "_" then
+    Ravel_error.parse_error (current_pos st)
+      "wildcard '_' cannot be applied as a constructor pattern";
+  expect st matches_lparen "expected '(' after constructor name in pattern";
+  let args =
+    match current_kind st with
+    | Token.TRParen -> []
+    | _ ->
+        let rec loop acc =
+          let pattern = parse_pattern st in
+          match current_kind st with
+          | Token.TComma ->
+              advance st;
+              loop (pattern :: acc)
+          | Token.TRParen -> List.rev (pattern :: acc)
+          | _ ->
+              Ravel_error.parse_error (current_pos st)
+                "expected ',' or ')' in constructor pattern"
+        in
+        loop []
+  in
+  expect st matches_rparen "expected ')' after constructor pattern";
+  Ast.PConstr (name, args)
+
+and parse_succ_pattern st =
+  expect st (function Token.TSucc -> true | _ -> false) "expected 'succ'";
+  expect st matches_lparen "expected '(' after 'succ' in pattern";
+  let pattern = parse_pattern st in
+  expect st matches_rparen "expected ')' after succ(...) pattern";
+  match pattern with
+  | Ast.PVar name -> Ast.PSucc name
+  | _ -> Ast.PConstr ("succ", [ pattern ])
+
+and parse_pattern st =
+  match current_kind st with
+  | Token.TInt 0 ->
+      advance st;
+      Ast.PZero
+  | Token.TInt _ ->
+      Ravel_error.parse_error (current_pos st)
+        "only 0 is allowed as a literal pattern; use succ(...) or a constructor pattern"
+  | Token.TSucc -> parse_succ_pattern st
+  | Token.TIdent _ ->
+      let name = parse_qualified_ident st "expected pattern" in
+      if matches_lparen (current_kind st) then
+        parse_pattern_application_after_name st name
+      else if name = "_" then Ast.PWildcard
+      else if is_constructor_name name then Ast.PConstr (name, [])
+      else Ast.PVar name
+  | _ ->
+      Ravel_error.parse_error (current_pos st)
+        "expected a pattern (0, succ(...), constructor, variable, or _)"
 
 let rec parse_nonempty_args st =
   let rec loop acc =
@@ -56,17 +155,14 @@ and parse_args st =
 and parse_parenthesized_args st =
   expect st matches_lparen "expected '(' before argument list";
   let args = parse_args st in
-  expect st (function Token.TRParen -> true | _ -> false)
-    "expected ')' after argument list";
+  expect st matches_rparen "expected ')' after argument list";
   args
 
 and parse_succ_expr st =
   expect st (function Token.TSucc -> true | _ -> false) "expected 'succ'";
-  expect st (function Token.TLParen -> true | _ -> false)
-    "expected '(' after 'succ'";
+  expect st matches_lparen "expected '(' after 'succ'";
   let expr = parse_expr st in
-  expect st (function Token.TRParen -> true | _ -> false)
-    "expected ')' after succ(...)";
+  expect st matches_rparen "expected ')' after succ(...)";
   Ast.Succ expr
 
 and parse_expr st =
@@ -75,13 +171,14 @@ and parse_expr st =
   | Token.TDup -> parse_dup st
   | Token.TDrop -> parse_drop st
   | Token.TFun -> parse_lambda st
-  | _ -> parse_postfix st
+  | Token.TIf -> parse_if st
+  | Token.TMatch -> parse_match st
+  | _ -> parse_comparison st
 
 and parse_let st =
   expect st (function Token.TLet -> true | _ -> false) "expected 'let'";
   let name = expect_ident st "expected identifier after 'let'" in
-  expect st (function Token.TEqual -> true | _ -> false)
-    "expected '=' after binding name";
+  expect st matches_equal "expected '=' after binding name";
   let value = parse_expr st in
   expect st (function Token.TIn -> true | _ -> false)
     "expected 'in' after let-bound expression";
@@ -130,11 +227,86 @@ and parse_lambda st =
         in
         loop []
   in
-  expect st (function Token.TRParen -> true | _ -> false)
-    "expected ')' after lambda parameters";
-  expect st (function Token.TEqual -> true | _ -> false)
-    "expected '=' after lambda parameters";
+  expect st matches_rparen "expected ')' after lambda parameters";
+  expect st matches_equal "expected '=' after lambda parameters";
   Ast.Lambda (params, parse_expr st)
+
+and parse_if st =
+  expect st (function Token.TIf -> true | _ -> false) "expected 'if'";
+  let condition = parse_expr st in
+  expect st (function Token.TThen -> true | _ -> false)
+    "expected 'then' after if condition";
+  let then_branch = parse_expr st in
+  expect st (function Token.TElse -> true | _ -> false)
+    "expected 'else' after then branch";
+  let else_branch = parse_expr st in
+  Ast.Match
+    ( condition,
+      [
+        (Ast.PConstr ("True", []), then_branch);
+        (Ast.PConstr ("False", []), else_branch);
+      ] )
+
+and parse_match st =
+  expect st (function Token.TMatch -> true | _ -> false) "expected 'match'";
+  let scrutinee = parse_expr st in
+  expect st (function Token.TWith -> true | _ -> false)
+    "expected 'with' after match scrutinee";
+  if current_kind st = Token.TPipe then advance st;
+  let parse_arm () =
+    let pattern = parse_pattern st in
+    expect st matches_arrow "expected '->' after match pattern";
+    (pattern, parse_expr st)
+  in
+  let first = parse_arm () in
+  let rec loop acc =
+    match current_kind st with
+    | Token.TPipe ->
+        advance st;
+        loop (parse_arm () :: acc)
+    | _ -> List.rev acc
+  in
+  Ast.Match (scrutinee, loop [ first ])
+
+and parse_comparison st =
+  let lhs = parse_additive st in
+  let rec loop lhs =
+    match current_kind st with
+    | Token.TEqEq ->
+        advance st;
+        let rhs = parse_additive st in
+        loop (Ast.Primitive ("eq", [ lhs; rhs ]))
+    | Token.TLt ->
+        advance st;
+        let rhs = parse_additive st in
+        loop (Ast.Primitive ("lt", [ lhs; rhs ]))
+    | _ -> lhs
+  in
+  loop lhs
+
+and parse_additive st =
+  let lhs = parse_multiplicative st in
+  let rec loop lhs =
+    match current_kind st with
+    | Token.TPlus ->
+        advance st;
+        let rhs = parse_multiplicative st in
+        loop (Ast.Primitive ("add", [ lhs; rhs ]))
+    | _ -> lhs
+  in
+  loop lhs
+
+and parse_multiplicative st =
+  let lhs = parse_postfix st in
+  let rec loop lhs =
+    match current_kind st with
+    | Token.TStar ->
+        advance st;
+        let rhs = parse_postfix st in
+        loop (Ast.Primitive ("mul", [ lhs; rhs ]))
+    | _ -> lhs
+  in
+  loop lhs
 
 and parse_postfix st =
   let rec loop callee =
@@ -149,8 +321,11 @@ and parse_atom st =
   | Token.TInt n ->
       advance st;
       Ast.Int n
-  | Token.TIdent name ->
+  | Token.TString text ->
       advance st;
+      Ast.String text
+  | Token.TIdent _ ->
+      let name = parse_qualified_ident st "expected name" in
       if is_constructor_name name then
         if matches_lparen (current_kind st) then
           Ast.Constr (name, parse_parenthesized_args st)
@@ -160,11 +335,119 @@ and parse_atom st =
   | Token.TLParen ->
       advance st;
       let expr = parse_expr st in
-      expect st (function Token.TRParen -> true | _ -> false) "expected ')'";
+      expect st matches_rparen "expected ')'";
       expr
   | _ -> Ravel_error.parse_error (current_pos st) "expected expression"
 
-let rec parse_nonempty_patterns st =
+let starts_type_atom = function
+  | Token.TIdent _ | Token.TLParen -> true
+  | _ -> false
+
+let rec parse_type st =
+  let parse_atom () =
+    match current_kind st with
+    | Token.TIdent _ ->
+        let name = parse_qualified_ident st "expected type" in
+        if name = "Nat" || name = "String" then Ast.TyName (name, [])
+        else if String.contains name '.' then Ast.TyName (name, [])
+        else
+          let base = base_name name in
+          if starts_uppercase base then Ast.TyName (name, [])
+          else Ast.TyVar name
+    | Token.TLParen ->
+        advance st;
+        let inner = parse_type st in
+        expect st matches_rparen "expected ')' after type";
+        inner
+    | _ -> Ravel_error.parse_error (current_pos st) "expected a type"
+  in
+  let head = parse_atom () in
+  match head with
+  | Ast.TyName (name, []) ->
+      let rec arguments acc =
+        if starts_type_atom (current_kind st) then
+          arguments (parse_atom () :: acc)
+        else List.rev acc
+      in
+      let args = arguments [] in
+      Ast.TyName (name, args)
+  | Ast.TyVar _ -> head
+  | Ast.TyName _ -> head
+
+let parse_constructor_decl st type_params =
+  let ctor_name = expect_constructor_name st "constructor name" in
+  let ctor_fields =
+    if matches_lparen (current_kind st) then (
+      advance st;
+      let fields =
+        match current_kind st with
+        | Token.TRParen -> []
+        | _ ->
+            let rec loop acc =
+              let field = parse_type st in
+              match current_kind st with
+              | Token.TComma ->
+                  advance st;
+                  loop (field :: acc)
+              | Token.TRParen -> List.rev (field :: acc)
+              | _ ->
+                  Ravel_error.parse_error (current_pos st)
+                    "expected ',' or ')' in constructor field list"
+            in
+            loop []
+      in
+      expect st matches_rparen "expected ')' after constructor fields";
+      Some fields)
+    else if type_params = [] then None
+    else Some []
+  in
+  { Ast.ctor_name; ctor_fields }
+
+let parse_type_definition st =
+  expect st (function Token.TData -> true | _ -> false) "expected 'data'";
+  let type_name = expect_constructor_name st "type name" in
+  let rec parse_params acc =
+    match current_kind st with
+    | Token.TIdent name when not (starts_uppercase name) ->
+        advance st;
+        parse_params (name :: acc)
+    | _ -> List.rev acc
+  in
+  let type_params = parse_params [] in
+  expect st matches_equal "expected '=' after type name";
+  let first = parse_constructor_decl st type_params in
+  let rec parse_constructors acc =
+    match current_kind st with
+    | Token.TPipe ->
+        advance st;
+        let constructor = parse_constructor_decl st type_params in
+        parse_constructors (constructor :: acc)
+    | _ -> List.rev acc
+  in
+  {
+    Ast.type_name;
+    type_params;
+    constructors = parse_constructors [ first ];
+  }
+
+let rec parse_definition st =
+  let pos = current_pos st in
+  expect st (function Token.TDef -> true | _ -> false) "expected 'def'";
+  let name = expect_member_ident st "expected function name after 'def'" in
+  expect st matches_lparen "expected '(' after function name";
+  let patterns =
+    match current_kind st with
+    | Token.TRParen ->
+        Ravel_error.parse_error (current_pos st)
+          "function definitions must have at least one pattern"
+    | _ -> parse_nonempty_patterns st
+  in
+  expect st matches_rparen "expected ')' after function patterns";
+  expect st matches_equal "expected '=' after function head";
+  let body = parse_expr st in
+  { Ast.name; patterns; body; pos }
+
+and parse_nonempty_patterns st =
   let rec loop acc =
     let pattern = parse_pattern st in
     match current_kind st with
@@ -178,101 +461,21 @@ let rec parse_nonempty_patterns st =
   in
   loop []
 
-and parse_pattern_application_after_name st name =
-  if name = "_" then
-    Ravel_error.parse_error (current_pos st)
-      "wildcard '_' cannot be applied as a constructor pattern";
-  expect st matches_lparen "expected '(' after constructor name in pattern";
-  let args =
-    match current_kind st with
-    | Token.TRParen -> []
-    | _ ->
-        let rec loop acc =
-          let pattern = parse_pattern st in
-          match current_kind st with
-          | Token.TComma ->
-              advance st;
-              loop (pattern :: acc)
-          | Token.TRParen -> List.rev (pattern :: acc)
-          | _ ->
-              Ravel_error.parse_error (current_pos st)
-                "expected ',' or ')' in constructor pattern"
-        in
-        loop []
-  in
-  expect st (function Token.TRParen -> true | _ -> false)
-    "expected ')' after constructor pattern";
-  Ast.PConstr (name, args)
+let parse_import st =
+  expect st (function Token.TImport -> true | _ -> false) "expected 'import'";
+  parse_qualified_ident st "expected module name after 'import'"
 
-and parse_succ_pattern st =
-  expect st (function Token.TSucc -> true | _ -> false) "expected 'succ'";
-  expect st (function Token.TLParen -> true | _ -> false)
-    "expected '(' after 'succ' in pattern";
-  let pattern = parse_pattern st in
-  expect st (function Token.TRParen -> true | _ -> false)
-    "expected ')' after succ(...) pattern";
-  match pattern with
-  | Ast.PVar name -> Ast.PSucc name
-  | _ -> Ast.PConstr ("succ", [ pattern ])
-
-and parse_pattern st =
-  match current_kind st with
-  | Token.TInt 0 ->
-      advance st;
-      Ast.PZero
-  | Token.TInt _ ->
-      Ravel_error.parse_error (current_pos st)
-        "only 0 is allowed as a literal pattern; use succ(...) or a constructor pattern"
-  | Token.TSucc -> parse_succ_pattern st
-  | Token.TIdent name ->
-      advance st;
-      if matches_lparen (current_kind st) then parse_pattern_application_after_name st name
-      else if name = "_" then Ast.PWildcard
-      else if is_constructor_name name then Ast.PConstr (name, [])
-      else Ast.PVar name
-  | _ ->
-      Ravel_error.parse_error (current_pos st)
-        "expected a pattern (0, succ(...), constructor, variable, or _)"
-
-let parse_type_definition st =
-  expect st (function Token.TData -> true | _ -> false) "expected 'data'";
-  let type_name = expect_constructor_name st "type name" in
-  expect st (function Token.TEqual -> true | _ -> false)
-    "expected '=' after type name";
-  let first = expect_constructor_name st "constructor name" in
-  let rec parse_constructors acc =
-    match current_kind st with
-    | Token.TPipe ->
-        advance st;
-        let constructor = expect_constructor_name st "constructor name" in
-        parse_constructors (constructor :: acc)
-    | _ -> List.rev acc
-  in
-  { Ast.type_name; constructors = parse_constructors [ first ] }
-
-let parse_definition st =
-  let pos = current_pos st in
-  expect st (function Token.TDef -> true | _ -> false) "expected 'def'";
-  let name = expect_ident st "expected function name after 'def'" in
-  expect st (function Token.TLParen -> true | _ -> false)
-    "expected '(' after function name";
-  let patterns =
-    match current_kind st with
-    | Token.TRParen ->
-        Ravel_error.parse_error (current_pos st)
-          "function definitions must have at least one pattern"
-    | _ -> parse_nonempty_patterns st
-  in
-  expect st (function Token.TRParen -> true | _ -> false)
-    "expected ')' after function patterns";
-  expect st (function Token.TEqual -> true | _ -> false)
-    "expected '=' after function head";
-  let body = parse_expr st in
-  { Ast.name; patterns; body; pos }
-
-let parse source =
+let parse_source source =
   let tokens = Lexer.tokenize source |> Array.of_list in
   let st = { tokens; index = 0 } in
+  let rec parse_imports acc =
+    match current_kind st with
+    | Token.TImport ->
+        let name = parse_import st in
+        parse_imports (name :: acc)
+    | _ -> List.rev acc
+  in
+  let imports = parse_imports [] in
   let rec parse_type_defs acc =
     match current_kind st with
     | Token.TData ->
@@ -290,7 +493,30 @@ let parse source =
   in
   let definitions = parse_defs [] in
   let main_pos = current_pos st in
-  let main = parse_expr st in
-  match current_kind st with
-  | Token.TEOF -> { Ast.type_definitions; definitions; main; main_pos }
-  | _ -> Ravel_error.parse_error (current_pos st) "unexpected trailing input"
+  let main =
+    match current_kind st with
+    | Token.TEOF | Token.TPipe -> None
+    | _ -> Some (parse_expr st)
+  in
+  (match (current_kind st, main) with
+  | Token.TEOF, _ -> ()
+  | _, Some _ ->
+      Ravel_error.parse_error (current_pos st) "unexpected trailing input"
+  | _, None -> ());
+  { imports; type_definitions; definitions; main; main_pos }
+
+let parse_module source = parse_source source
+
+let parse source =
+  let parsed = parse_source source in
+  match parsed.main with
+  | Some main ->
+      {
+        Ast.imports = parsed.imports;
+        type_definitions = parsed.type_definitions;
+        definitions = parsed.definitions;
+        main;
+        main_pos = parsed.main_pos;
+      }
+  | None ->
+      Ravel_error.parse_error parsed.main_pos "expected expression"

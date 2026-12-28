@@ -1,0 +1,62 @@
+# Linear search and query routines over lists.
+
+import List
+import Option
+
+def index_of(List.Nil, _) = Option.None
+def index_of(List.Cons(x, xs), target) =
+  if eq(x, target) then Option.Some(0)
+  else Option.map(index_of(xs, target), fun(index) = succ(index))
+
+def find_index(List.Nil, _) = Option.None
+def find_index(List.Cons(x, xs), predicate) =
+  if predicate(x) then Option.Some(0)
+  else Option.map(find_index(xs, predicate), fun(index) = succ(index))
+
+def contains(list, target) =
+  Option.is_some(index_of(list, target))
+
+def find(List.Nil, _) = Option.None
+def find(List.Cons(x, xs), predicate) =
+  if predicate(x) then Option.Some(x) else find(xs, predicate)
+
+def head(List.Nil) = Option.None
+def head(List.Cons(x, _)) = Option.Some(x)
+
+def last(List.Nil) = Option.None
+def last(List.Cons(x, rest)) =
+  match rest with
+  | List.Nil -> Option.Some(x)
+  | List.Cons(_, _) -> last(rest)
+
+def nth(List.Nil, _) = Option.None
+def nth(List.Cons(x, _), 0) = Option.Some(x)
+def nth(List.Cons(_, rest), succ(n)) = nth(rest, n)
+
+def min_nat(list) =
+  List.fold(
+    list,
+    Option.None,
+    fun(best, x) =
+      match best with
+      | Option.None -> Option.Some(x)
+      | Option.Some(current) ->
+          Option.Some(if lt(x, current) then x else current)
+  )
+
+def max_nat(list) =
+  List.fold(
+    list,
+    Option.None,
+    fun(best, x) =
+      match best with
+      | Option.None -> Option.Some(x)
+      | Option.Some(current) ->
+          Option.Some(if lt(current, x) then x else current)
+  )
+
+def count_nat(list, target) =
+  List.count(list, fun(x) = eq(x, target))
+
+def remove_nat(list, target) =
+  List.filter(list, fun(x) = if eq(x, target) then False else True)

@@ -1,5 +1,7 @@
 type strategy = First | Random
 
+type loaded = { program : Ast.program }
+
 type run_result = {
   program : Ast.program;
   initial_net : Interaction_net.net;
@@ -7,12 +9,13 @@ type run_result = {
   root : int;
   log : (string * string) list;
   value : Interaction_net.value;
+  output : string;
   types : (string * string) list;
-      (** Inferred signature of each top-level function, in declaration order.
-          Empty when type checking was disabled. *)
+      (** Inferred signature of each visible top-level function, in
+          declaration order. Empty when type checking was disabled. *)
 }
 
-let parse_string source = Parser.parse source
+let parse_string_raw source = Parser.parse source
 
 let read_file path =
   let ch = open_in path in
@@ -25,7 +28,17 @@ let read_file path =
     close_in_noerr ch;
     raise exn
 
-let parse_file path = read_file path |> parse_string
+let parse_file_raw path = read_file path |> parse_string_raw
+
+let load_string ?(base_dir = Sys.getcwd()) source : loaded =
+  { program = Modules.load_source ~base_dir source }
+
+let load_file path : loaded =
+  let base_dir = Filename.dirname path in
+  read_file path |> load_string ~base_dir
+
+let parse_string ?base_dir source = (load_string ?base_dir source).program
+let parse_file path = (load_file path).program
 
 let pick_for_strategy = function
   | First -> Interaction_net.pick_first
@@ -37,13 +50,14 @@ let initialize_random = function
 
 (* [type_check] runs the static type checker before compilation (set to
    [false] to bypass it). [allow_undeclared_constructors] keeps the legacy
-   unchecked [TDyn] escape hatch for constructors not declared in a [data]
+   [TDyn] escape hatch for constructors not declared in a [data]
    block. [max_steps] caps the number of interactions the reducer may fire. *)
 let run_program ?(type_check = true) ?(allow_undeclared_constructors = false)
     ?max_steps ?(strategy = First) ?seed program =
   initialize_random seed;
   let types =
-    if type_check then Type_checker.check ~allow_undeclared_constructors program
+    if type_check then
+      Type_checker.check ~allow_undeclared_constructors program
     else []
   in
   let compiled = Compiler.compile program in
@@ -56,19 +70,33 @@ let run_program ?(type_check = true) ?(allow_undeclared_constructors = false)
     Interaction_net.readback_value final_net
       (Interaction_net.observe_root compiled.root final_net)
   in
-  { program; initial_net; final_net; root = compiled.root; log; value; types }
+  {
+    program;
+    initial_net;
+    final_net;
+    root = compiled.root;
+    log;
+    value;
+    output = Interaction_net.output_text final_net;
+    types;
+  }
 
-let run_string ?type_check ?allow_undeclared_constructors ?max_steps ?strategy
-    ?seed source =
-  let program = parse_string source in
+let run_loaded ?type_check ?allow_undeclared_constructors ?max_steps ?strategy
+    ?seed (loaded : loaded) =
   run_program ?type_check ?allow_undeclared_constructors ?max_steps ?strategy
-    ?seed program
+    ?seed loaded.program
 
-let run_file ?type_check ?allow_undeclared_constructors ?max_steps ?strategy ?seed
-    path =
-  let program = parse_file path in
-  run_program ?type_check ?allow_undeclared_constructors ?max_steps ?strategy
-    ?seed program
+let run_string ?base_dir ?type_check ?allow_undeclared_constructors ?max_steps
+    ?strategy ?seed source =
+  let loaded = load_string ?base_dir source in
+  run_loaded ?type_check ?allow_undeclared_constructors ?max_steps ?strategy
+    ?seed loaded
+
+let run_file ?type_check ?allow_undeclared_constructors ?max_steps ?strategy
+    ?seed path =
+  let loaded = load_file path in
+  run_loaded ?type_check ?allow_undeclared_constructors ?max_steps ?strategy
+    ?seed loaded
 
 let step_count result = List.length result.log
 let trace result = Interaction_net.show_log result.log

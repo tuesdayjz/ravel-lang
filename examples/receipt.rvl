@@ -1,0 +1,24 @@
+# Building and printing a small receipt with strings and show_nat.
+
+import String
+
+def amount(label, value) =
+  concat(label, concat(": $", show_nat(value)))
+
+let apples = 3 in
+let apple_price = 40 in
+let bread = 2 in
+let bread_price = 55 in
+let apple_total = apples * apple_price in
+let bread_total = bread * bread_price in
+let total = apple_total + bread_total in
+let receipt =
+  concat(
+    amount("apples", apple_total),
+    concat(
+      "\n",
+      concat(amount("bread", bread_total), concat("\n", amount("TOTAL", total)))
+    )
+  )
+in
+String.print_line(receipt)

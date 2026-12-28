@@ -1,4 +1,4 @@
-def first_zero(Cons(0, _)) = 0
+def first_zero(Cons(0, _)) = Cons(0, Nil)
 
 def first_zero(value) = value
 

@@ -9,6 +9,7 @@ let is_ident_continue = function
   | _ -> false
 
 let keyword_or_ident = function
+  | "import" -> Token.TImport
   | "data" -> Token.TData
   | "def" -> Token.TDef
   | "fun" -> Token.TFun
@@ -18,12 +19,18 @@ let keyword_or_ident = function
   | "as" -> Token.TAs
   | "drop" -> Token.TDrop
   | "succ" -> Token.TSucc
+  | "match" -> Token.TMatch
+  | "with" -> Token.TWith
+  | "if" -> Token.TIf
+  | "then" -> Token.TThen
+  | "else" -> Token.TElse
   | name -> Token.TIdent name
 
 let pos line column : Ravel_error.position = { line; column }
 
 let tokenize source =
   let len = String.length source in
+  let make kind start_pos end_pos = { Token.kind; start_pos; end_pos } in
   let rec skip i line column =
     if i >= len then (i, line, column)
     else
@@ -40,61 +47,80 @@ let tokenize source =
   let rec lex i line column acc =
     let i, line, column = skip i line column in
     if i >= len then
-      List.rev
-        ({
-           Token.kind = Token.TEOF;
-           start_pos = pos line column;
-           end_pos = pos line column;
-         }
-        :: acc)
+      List.rev (make Token.TEOF (pos line column) (pos line column) :: acc)
     else
       let start_pos = pos line column in
+      let single kind =
+        lex (i + 1) line (column + 1)
+          (make kind start_pos (pos line (column + 1)) :: acc)
+      in
       match source.[i] with
-      | '(' ->
-          let tok =
-            {
-              Token.kind = Token.TLParen;
-              start_pos;
-              end_pos = pos line (column + 1);
-            }
-          in
-          lex (i + 1) line (column + 1) (tok :: acc)
-      | ')' ->
-          let tok =
-            {
-              Token.kind = Token.TRParen;
-              start_pos;
-              end_pos = pos line (column + 1);
-            }
-          in
-          lex (i + 1) line (column + 1) (tok :: acc)
-      | ',' ->
-          let tok =
-            {
-              Token.kind = Token.TComma;
-              start_pos;
-              end_pos = pos line (column + 1);
-            }
-          in
-          lex (i + 1) line (column + 1) (tok :: acc)
+      | '(' -> single Token.TLParen
+      | ')' -> single Token.TRParen
+      | ',' -> single Token.TComma
+      | '|' -> single Token.TPipe
+      | '.' -> single Token.TDot
+      | '+' -> single Token.TPlus
+      | '*' -> single Token.TStar
+      | '<' -> single Token.TLt
       | '=' ->
-          let tok =
-            {
-              Token.kind = Token.TEqual;
-              start_pos;
-              end_pos = pos line (column + 1);
-            }
+          if i + 1 < len && source.[i + 1] = '=' then
+            lex (i + 2) line (column + 2)
+              (make Token.TEqEq start_pos (pos line (column + 2)) :: acc)
+          else single Token.TEqual
+      | '-' ->
+          if i + 1 < len && source.[i + 1] = '>' then
+            lex (i + 2) line (column + 2)
+              (make Token.TArrow start_pos (pos line (column + 2)) :: acc)
+          else
+            Ravel_error.parse_error start_pos "unexpected character '-'"
+      | '"' ->
+          let buffer = Buffer.create 16 in
+          let j = ref (i + 1) in
+          let col = ref (column + 1) in
+          let rec read_string () =
+            if !j >= len then
+              Ravel_error.parse_error start_pos
+                "unterminated string literal"
+            else
+              match source.[!j] with
+              | '"' ->
+                  incr j;
+                  incr col
+              | '\\' ->
+                  if !j + 1 >= len then
+                    Ravel_error.parse_error start_pos
+                      "unterminated string escape";
+                  let escaped = source.[!j + 1] in
+                  let char =
+                    match escaped with
+                    | 'n' -> '\n'
+                    | 't' -> '\t'
+                    | 'r' -> '\r'
+                    | '\\' -> '\\'
+                    | '"' -> '"'
+                    | '0' -> '\000'
+                    | c -> c
+                  in
+                  Buffer.add_char buffer char;
+                  j := !j + 2;
+                  col := !col + 2;
+                  read_string ()
+              | '\n' ->
+                  Buffer.add_char buffer '\n';
+                  incr j;
+                  col := 1;
+                  read_string ()
+              | c ->
+                  Buffer.add_char buffer c;
+                  incr j;
+                  incr col;
+                  read_string ()
           in
-          lex (i + 1) line (column + 1) (tok :: acc)
-      | '|' ->
-          let tok =
-            {
-              Token.kind = Token.TPipe;
-              start_pos;
-              end_pos = pos line (column + 1);
-            }
-          in
-          lex (i + 1) line (column + 1) (tok :: acc)
+          read_string ();
+          let text = Buffer.contents buffer in
+          lex !j line !col
+            (make (Token.TString text) start_pos (pos line !col) :: acc)
       | c when is_digit c ->
           let j = ref i in
           let col = ref column in
@@ -102,15 +128,15 @@ let tokenize source =
             incr j;
             incr col
           done;
-          let value = int_of_string (String.sub source i (!j - i)) in
-          let tok =
-            {
-              Token.kind = Token.TInt value;
-              start_pos;
-              end_pos = pos line !col;
-            }
+          let text = String.sub source i (!j - i) in
+          let value =
+            try int_of_string text
+            with Failure _ ->
+              Ravel_error.parse_error start_pos
+                (Printf.sprintf "integer literal '%s' is out of range" text)
           in
-          lex !j line !col (tok :: acc)
+          lex !j line !col
+            (make (Token.TInt value) start_pos (pos line !col) :: acc)
       | c when is_ident_start c ->
           let j = ref i in
           let col = ref column in
@@ -119,14 +145,8 @@ let tokenize source =
             incr col
           done;
           let text = String.sub source i (!j - i) in
-          let tok =
-            {
-              Token.kind = keyword_or_ident text;
-              start_pos;
-              end_pos = pos line !col;
-            }
-          in
-          lex !j line !col (tok :: acc)
+          lex !j line !col
+            (make (keyword_or_ident text) start_pos (pos line !col) :: acc)
       | c ->
           Ravel_error.parse_error start_pos
             (Printf.sprintf "unexpected character %C" c)

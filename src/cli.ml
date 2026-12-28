@@ -47,16 +47,27 @@ let usage () =
      \  --seed N          seed for the 'random' strategy\n\
      \  -h, --help        show this message\n\n\
      Program syntax:\n\
-     \  program ::= typedef* definition* expr\n\
-     \  typedef ::= data TYPE_NAME = CONSTRUCTOR ('|' CONSTRUCTOR)*\n\
+     \  program ::= import* typedef* definition* expr\n\
+     \  import ::= import MODULE_NAME   (sibling MODULE_NAME.rvl, then standard library)\n\
+     \  typedef ::= data TYPE_NAME type_param* = constructor ('|' constructor)*\n\
+     \  constructor ::= CONSTRUCTOR | CONSTRUCTOR(type, ...)\n\
+     \  type ::= TYPE_NAME type_atom* | NAME | (type)\n\
      \  definition ::= def NAME(pattern[, pattern ...]) = expr\n\
-     \  pattern ::= 0 | succ(pattern) | CONSTRUCTOR(pattern, ...) | NAME | _\n\
-     \  expr ::= INT | NAME | succ(expr) | expr(expr, ...)\n\
+     \  pattern ::= 0 | succ(pattern) | CONSTRUCTOR(pattern, ...)\n\
+     \           | NAME | _\n\
+     \  expr ::= INT | STRING | NAME | CONSTRUCTOR | succ(expr)\n\
+     \         | expr(expr, ...) | CONSTRUCTOR(expr, ...)\n\
      \         | fun(NAME[, NAME ...]) = expr\n\
      \         | let NAME = expr in expr\n\
      \         | dup expr as NAME, NAME in expr\n\
      \         | drop expr in expr\n\
-     \         | (expr)\n"
+     \         | if expr then expr else expr\n\
+     \         | match expr with [|] pattern -> expr (| pattern -> expr)*\n\
+     \         | expr + expr | expr * expr | expr == expr | expr < expr\n\
+     \         | (expr)\n\
+     \n\
+     \  * binds tighter than +, and both bind tighter than == and <;\n\
+     \    if/then/else desugars over the core Bool type.\n"
   in
   print_string text
 
@@ -125,28 +136,37 @@ let input_label = function
   | Some (File path) -> path
   | Some (Expr _) | None -> "<expr>"
 
-let check_source cfg source =
+let load_input cfg =
+  match cfg.input with
+  | Some (Expr source) -> Driver.load_string source
+  | Some (File path) -> Driver.load_file path
+  | None ->
+      usage ();
+      exit 1
+
+let checked_types cfg (loaded : Driver.loaded) =
   Type_checker.check
     ~allow_undeclared_constructors:cfg.allow_undeclared_constructors
-    (Driver.parse_string source)
+    loaded.program
 
-let execute cfg source =
+let execute cfg loaded =
   match cfg.mode with
-  | Check -> ignore (check_source cfg source)
+  | Check -> ignore (checked_types cfg loaded)
   | Dump_types ->
       List.iter
         (fun (name, ty) -> Printf.printf "%s : %s\n" name ty)
-        (check_source cfg source)
+        (checked_types cfg loaded)
   | Run ->
       let result =
-        Driver.run_string ~type_check:(not cfg.no_type_check)
+        Driver.run_loaded ~type_check:(not cfg.no_type_check)
           ~allow_undeclared_constructors:cfg.allow_undeclared_constructors
-          ?max_steps:cfg.max_steps ~strategy:cfg.strategy ?seed:cfg.seed source
+          ?max_steps:cfg.max_steps ~strategy:cfg.strategy ?seed:cfg.seed loaded
       in
       if cfg.dump_ast then
-        Printf.printf "AST: %s\n" (Ast.to_string result.program);
+        Printf.printf "AST: %s\n" (Ast.to_string loaded.program);
       if cfg.dump_net then
         Printf.printf "%s\n" (Interaction_net.dump_net result.initial_net);
+      print_string result.output;
       let value = Interaction_net.value_to_string result.value in
       if cfg.trace then (
         Printf.printf "result: %s\n" value;
@@ -157,7 +177,10 @@ let execute cfg source =
 let main () =
   let cfg = parse_args default_config 1 in
   let source = read_source cfg.input in
-  try execute cfg source with
+  try
+    let loaded = load_input cfg in
+    execute cfg loaded
+  with
   | (Ravel_error.Parse_error _ | Ravel_error.Compile_error _
      | Ravel_error.Runtime_error _) as exn ->
       Ravel_error.report ~source ~label:(input_label cfg.input) exn

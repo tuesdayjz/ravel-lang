@@ -1,6 +1,8 @@
 type kind =
   | TInt of int
+  | TString of string
   | TIdent of string
+  | TImport
   | TData
   | TDef
   | TFun
@@ -10,11 +12,22 @@ type kind =
   | TAs
   | TDrop
   | TSucc
+  | TMatch
+  | TWith
+  | TIf
+  | TThen
+  | TElse
   | TLParen
   | TRParen
   | TComma
   | TEqual
   | TPipe
+  | TArrow
+  | TPlus
+  | TStar
+  | TEqEq
+  | TLt
+  | TDot
   | TEOF
 
 type t = {

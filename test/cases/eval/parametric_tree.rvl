@@ -1,0 +1,13 @@
+data Tree a = Leaf(a) | Branch(Tree a, Tree a)
+
+def tree_sum(Leaf(x)) = x
+
+def tree_sum(Branch(left, right)) = add(tree_sum(left), tree_sum(right))
+
+def tree_map(f, Leaf(x)) = Leaf(f(x))
+
+def tree_map(f, Branch(left, right)) =
+  Branch(tree_map(f, left), tree_map(f, right))
+
+let tree = Branch(Leaf(1), Branch(Leaf(2), Leaf(3))) in
+tree_sum(tree_map(fun(x) = x * 2, tree))

@@ -1,0 +1,3 @@
+(executable
+ (name gen_stdlib)
+ (modules gen_stdlib))

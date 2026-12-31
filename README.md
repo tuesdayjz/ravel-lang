@@ -226,8 +226,10 @@ make install
 
 Releases are automated by `.github/workflows/release.yml`. Add a repository
 secret named `GH_TOKEN` containing a classic GitHub personal access token with
-the `repo` scope (used to push tags and to submit from the
-`tuesdayjz/opam-repository` fork to `ocaml/opam-repository`).
+the `repo` and `workflow` scopes (used to push tags and branches, and to submit
+from the `tuesdayjz/opam-repository` fork to `ocaml/opam-repository`). The
+`workflow` scope is required because the upstream opam repository contains
+workflow files.
 
 On each push to `main`, the workflow:
 
@@ -242,7 +244,8 @@ On each push to `main`, the workflow:
 
 To choose a minor or major bump, add the version to `CHANGES.md` before merging
 (for example, `## 1.1.0 (2026-12-31)` with its notes) or run the workflow
-manually and supply the version.
+manually and supply the version. Include `[skip release]` in a commit message
+to push to `main` without triggering a release.
 
 ## Run
 

@@ -25,14 +25,17 @@ env:
 
 jobs:
   release:
-    if: github.repository == 'tuesdayjz/ravel-lang'
+    if: >-
+      github.repository == 'tuesdayjz/ravel-lang' &&
+      (github.event_name == 'workflow_dispatch' ||
+       !contains(github.event.head_commit.message, '[skip release]'))
     runs-on: ubuntu-latest
 
     steps:
       - name: Check release token
         run: |
           if [ -z "${GH_TOKEN:-}" ]; then
-            echo "::error::Missing GH_TOKEN repository secret (classic PAT with 'repo' scope)."
+            echo "::error::Missing GH_TOKEN repository secret (classic PAT with 'repo' and 'workflow' scopes)."
             exit 1
           fi
 
@@ -180,7 +183,12 @@ jobs:
         env:
           TAG: ${{ steps.version.outputs.tag }}
           DUNE_RELEASE_GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
-        run: opam exec -- dune-release publish --tag "${TAG}" --yes
+        run: |
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "GitHub release ${TAG} already exists; skipping publish."
+          else
+            opam exec -- dune-release publish --tag "${TAG}" --yes
+          fi
 
       - name: Create opam package
         env:

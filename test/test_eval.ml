@@ -352,26 +352,30 @@ let run () =
       in
       Test_support.assert_nat_value_equal "Math.mod" 2 mod_.value);
 
-  Test_support.run_test "eval_short_circuit_boolean_helpers" (fun () ->
-      let source operator =
-        Printf.sprintf
-          "import Math\n\ndef loop(x) = loop(x)\n\nMath.%s\n" operator
+  Test_support.run_test "eval_short_circuit_logical_operators" (fun () ->
+      let source expression =
+        Printf.sprintf "def loop(x) = loop(x)\n\n%s" expression
       in
       let and_result =
-        Driver.run_string ~max_steps:200 (source "and(False, loop(0))")
+        Driver.run_string ~max_steps:200 (source "False && loop(0)")
       in
-      Test_support.assert_value_string_equal "eval_short_circuit Math.and"
+      Test_support.assert_value_string_equal "eval_short_circuit &&"
         "False" and_result.value;
       let or_result =
-        Driver.run_string ~max_steps:200 (source "or(True, loop(0))")
+        Driver.run_string ~max_steps:200 (source "True || loop(0)")
       in
-      Test_support.assert_value_string_equal "eval_short_circuit Math.or"
+      Test_support.assert_value_string_equal "eval_short_circuit ||"
         "True" or_result.value;
       let strict_result =
-        Driver.run_string ~max_steps:200 (source "and(True, False)")
+        Driver.run_string ~max_steps:200 (source "True && False")
       in
       Test_support.assert_value_string_equal "eval_short_circuit strict"
-        "False" strict_result.value);
+        "False" strict_result.value;
+      let precedence_result =
+        Driver.run_string ~max_steps:200 (source "False || True && False")
+      in
+      Test_support.assert_value_string_equal "logical precedence"
+        "False" precedence_result.value);
 
   Test_support.run_test "eval_first_class_primitives" (fun () ->
       let fold_add =
@@ -381,10 +385,16 @@ let run () =
       Test_support.assert_nat_value_equal "first-class add" 3 fold_add.value;
       let compare =
         Driver.run_string
-          "def apply2(f, x, y) = f(x, y)\n\napply2(eq, \"a\", \"a\")"
+          "def apply2(f, x, y) = f(x, y)\n\napply2(eq, 1, 1)"
       in
       Test_support.assert_value_string_equal "first-class eq" "True"
-        compare.value);
+        compare.value;
+      let string_compare =
+        Driver.run_string
+          "def apply2(f, x, y) = f(x, y)\n\napply2(str_eq, \"a\", \"a\")"
+      in
+      Test_support.assert_value_string_equal "first-class str_eq" "True"
+        string_compare.value);
 
   Test_support.run_test "eval_shadowing_restores_outer_binding" (fun () ->
       let result =
@@ -422,6 +432,27 @@ let run () =
       in
       Test_support.assert_nat_value_equal "eval_function_type_in_data multi"
         5 result_multi.value);
+
+  Test_support.run_test "eval_log_only_recorded_when_trace_requested" (fun () ->
+      let untraced = Driver.run_string "add(1, 2)" in
+      Test_support.assert_nat_value_equal "untraced value" 3 untraced.value;
+      Test_support.assert_int_equal "untraced steps" 3
+        (Driver.step_count untraced);
+      if untraced.log <> [] then
+        Test_support.failf "untraced log: expected empty log, got %d entries"
+          (List.length untraced.log);
+      let traced = Driver.run_string ~trace:true "add(1, 2)" in
+      Test_support.assert_int_equal "traced steps" 3
+        (Driver.step_count traced);
+      if traced.log = [] then Test_support.failf "traced log: expected entries");
+
+  Test_support.run_test "eval_internal_constructor_names_available" (fun () ->
+      let result =
+        Driver.run_string
+          "data E = Lit(Nat) | Sub(E, E)\ndata N = Div | Mod | Gt | World | Argv | Dup | Era | Root | Succ\ndef eval(Lit(n)) = n\ndef eval(Sub(a, b)) = sub(eval(a), eval(b))\ndef tag(Div) = 1\ndef tag(Mod) = 2\ndef tag(Gt) = 3\ndef tag(World) = 4\ndef tag(Argv) = 5\ndef tag(Dup) = 6\ndef tag(Era) = 7\ndef tag(Root) = 8\ndef tag(Succ) = 9\nadd(eval(Sub(Lit(9), Lit(4))), tag(Argv))"
+      in
+      Test_support.assert_nat_value_equal "internal constructor names" 10
+        result.value);
 
   Test_support.run_test "eval_nested_unparenthesized_match" (fun () ->
       let source scrutinee =
@@ -538,7 +569,7 @@ let run () =
       let result = Driver.run_string "add" in
       Test_support.assert_value_string_equal "primitive value display"
         "<function>" result.value;
-      let traced = Driver.run_string "add(1, 2)" in
+      let traced = Driver.run_string ~trace:true "add(1, 2)" in
       check "trace display" (Driver.trace traced);
       let message =
         Test_support.compile_error_message "match type error"
@@ -560,4 +591,6 @@ let run () =
         result.value;
       if Driver.step_count result > 41000 then
         Test_support.failf "fib(18): expected <= 41000 steps, got %d"
-          (Driver.step_count result))
+          (Driver.step_count result);
+      if result.log <> [] then
+        Test_support.failf "fib(18): trace log should not be recorded without --trace")

@@ -181,6 +181,9 @@ let run () =
       let exact = Driver.run_string ~max_steps:3 "add(1, 2)" in
       Test_support.assert_nat_value_equal "max_steps_limit exact boundary" 3
         exact.Driver.value;
+      let two_step = Driver.run_string ~max_steps:2 "succ(0)" in
+      Test_support.assert_nat_value_equal "max_steps_limit two-step exact" 1
+        two_step.Driver.value;
       let result = Driver.run_string ~max_steps:10000 "add(1, 2)" in
       Test_support.assert_nat_value_equal "max_steps_limit (within budget)" 3
         result.Driver.value);
@@ -208,4 +211,26 @@ let run () =
       Test_support.assert_signatures "typecheck_first_class_primitive"
         [ ("apply2", "forall a b c. ((b, c) -> a, b, c) -> a") ]
         (infer
-           "def apply2(f, x, y) = f(x, y)\n\napply2(eq, \"a\", \"a\")"))
+           "def apply2(f, x, y) = f(x, y)\n\napply2(eq, 1, 1)");
+      Test_support.expect_compile_error_contains
+        "typecheck_first_class_comparison_rejects_bool" "type mismatch"
+        (fun () ->
+          ignore (infer "let e = eq in if e(True, True) then 1 else 2"));
+      Test_support.expect_compile_error_contains
+        "typecheck_first_class_comparison_rejects_string" "type mismatch"
+        (fun () ->
+          ignore (infer "def apply2(f, x, y) = f(x, y)\n\napply2(eq, \"a\", \"a\")"));
+      let first_class_string =
+        infer "def apply2(f, x, y) = f(x, y)\n\napply2(str_eq, \"a\", \"a\")"
+      in
+      Test_support.assert_signatures "typecheck first-class str_eq"
+        [ ("apply2", "forall a b c. ((b, c) -> a, b, c) -> a") ]
+        first_class_string);
+
+  Test_support.run_test "typecheck_logical_operators_require_bool" (fun () ->
+      Test_support.expect_compile_error_contains
+        "typecheck_logical_and_lhs" "type mismatch"
+        (fun () -> ignore (infer "1 && True"));
+      Test_support.expect_compile_error_contains
+        "typecheck_logical_or_rhs" "type mismatch"
+        (fun () -> ignore (infer "False || 1")))

@@ -64,21 +64,27 @@
 - Make shadowing consistent between `--check` and runtime, allow user
   definitions to shadow primitive names, and hide generated `$...` names from
   values, traces, and diagnostics.
-- Sequence `Print` and file/stdin effects with a linear `World` token so output
-  order is stable across reduction strategies; CLI output now streams and
-  preserves output printed before a runtime error.
+- Sequence `print` and file/stdin effects with a linear `$World` token so
+  output order is stable across reduction strategies; CLI output now streams
+  and preserves output printed before a runtime error. Prefix all
+  compiler/runtime-internal agent symbols with `$` so user constructors cannot
+  collide with them.
+- Record the per-step interaction log only when tracing is requested, while
+  still counting steps for every run; keep trace rendering iterative.
 - Expand native primitives: `sub`, `div`, `mod`, `sum_to`, `neq`, `leq`, `gt`,
   `geq`, string equality/ordering/length/slice, file and stdin I/O, and
   `argc`/`argv`; `Math` and `String` wrappers now build on these primitives.
-- Support first-class primitive values (for example `List.fold(xs, 0, add)`)
-  with polymorphic first-class comparison schemes; direct overloaded
-  comparisons accept `Nat` or `String` and default unconstrained variables to
-  `Nat`.
+- Support first-class primitive values (for example `List.fold(xs, 0, add)`);
+  direct overloaded comparisons accept `Nat` or `String` and default
+  unconstrained variables to `Nat`, while first-class comparison values use
+  the sound `(Nat, Nat) -> Bool` scheme (use `str_eq`/`str_lt` for strings).
 - Add operators `-`, `/`, `%`, `>`, `<=`, `>=`, `!=`; function types in `data`
   fields (`(Nat) -> Nat`, `(Nat, Nat) -> Nat`); and nested unparenthesized
   `match` arms.
-- Short-circuit direct qualified `Math.and`/`Math.or` calls via match
-  desugaring, so `Math.and(False, loop(0))` terminates.
+- Add short-circuiting `&&`/`||` operators (parsed into `Bool` matches) with
+  precedence below comparisons, so `False && loop(0)` and `True || loop(0)`
+  terminate. `Math.and`/`Math.or` remain ordinary strict helpers unaffected by
+  imports or shadowing.
 - CLI: accept `-- PROGRAM_ARGS...` and update `--help` syntax/options text.
 - Add regression tests for scheduler/pattern performance, stack-safe rendering,
   shadowing, internal-name sanitization, operators/function types/nested
@@ -86,9 +92,11 @@
   I/O, print ordering, partial output before errors, and CLI arguments.
 - Add `examples/functions_and_operators.rvl` as a concise tour of the new
   syntax and first-class primitive features.
-- Add a release workflow that tags pushes to `main`, publishes GitHub
-  releases, and submits package updates to `ocaml/opam-repository` from the
-  `tuesdayjz/opam-repository` fork.
+- Publish releases only from pushed `v*` version tags or manual dispatch with
+  an existing tag; the workflow no longer bumps versions or pushes tags from
+  `main`. It verifies the tag, publishes the GitHub release, and submits the
+  opam package from the `tuesdayjz/opam-repository` fork, with tokens scoped
+  to publish/submit steps and actions pinned to full commit SHAs.
 
 ## 1.0.1 (2026-08-09)
 

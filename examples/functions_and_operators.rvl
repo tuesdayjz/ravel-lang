@@ -1,8 +1,7 @@
 # Function types in data, first-class primitives, nested match arms,
-# operators, and short-circuiting Math helpers in one small program.
+# operators, and short-circuiting logical operators in one small program.
 
 import List
-import Math
 import String
 
 data Operator = Operator((Nat, Nat) -> Nat)
@@ -23,13 +22,10 @@ let quotient = 17 / 5 in
 let remainder = bucket(4) in
 let reduced = apply(Operator(sub), 17, 5) in
 let valid =
-  Math.and(
-    scaled >= 20,
-    Math.and(
-      quotient <= 3,
-      Math.and(remainder != 0, Math.or(quotient >= 3, reduced > 10))
-    )
-  )
+  scaled >= 20
+  && quotient <= 3
+  && remainder != 0
+  && (quotient >= 3 || reduced > 10)
 in
 let fields =
   List.Cons(

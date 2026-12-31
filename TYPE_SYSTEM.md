@@ -77,7 +77,7 @@ type variable. It is intentionally unsound and only an escape hatch.
 | --- | --- |
 | `add`, `mul`, `sub`, `div`, `mod` | `(Nat, Nat) -> Nat` |
 | `sum_to` | `(Nat) -> Nat` |
-| `eq`, `neq`, `lt`, `leq`, `gt`, `geq` | `(a, a) -> Bool` at direct call sites for `a` = `Nat` or `String`; first-class scheme `forall a. (a, a) -> Bool` |
+| `eq`, `neq`, `lt`, `leq`, `gt`, `geq` | `(a, a) -> Bool` at direct call sites for `a` = `Nat` or `String`; first-class scheme `(Nat, Nat) -> Bool` |
 | `print` | `(String) -> Nat` |
 | `concat` | `(String, String) -> String` |
 | `show_nat` | `(Nat) -> String` |
@@ -93,19 +93,23 @@ type variable. It is intentionally unsound and only an escape hatch.
 `succ(expr)` is typed as `Nat -> Nat`. Infix operators are lowered by the
 parser: `+`, `-`, `*`, `/`, and `%` become `add`, `sub`, `mul`, `div`, and
 `mod`; `==`, `!=`, `<`, `<=`, `>`, and `>=` become `eq`, `neq`, `lt`, `leq`,
-`gt`, and `geq`. `if c then a else b` is lowered to a match over `Bool`
-(`True`/`False`) before type checking.
+`gt`, and `geq`. `if c then a else b` and the short-circuiting `&&`/`||` operators are lowered
+to matches over `Bool` (`True`/`False`) before type checking, in precedence
+order `* / %` > `+ -` > comparisons > `&&` > `||`.
 
 Primitives are also first-class environment entries, so a bare primitive name
 such as `add` or `eq` infers its scheme and can be passed to higher-order
 functions. For overloaded comparisons, a direct call unifies both operand
 types, accepts `Nat` or `String`, and defaults an unconstrained type variable
-to `Nat`; a first-class comparison value is polymorphic in a single argument
-type and instantiates independently at each use. User `def`s and `let`-bound
-names may shadow primitive names; the checker consults the local/top-level
-environment before the primitive table, matching the compiler's resolution.
-Direct qualified calls to `Math.and`/`Math.or` are desugared to matches so the
-right operand is only evaluated when needed; all other calls are strict.
+to `Nat`. First-class comparison values are restricted to the sound
+monomorphic scheme `(Nat, Nat) -> Bool` (a single polymorphic scheme would
+admit unsupported types); use `str_eq` or `str_lt` for first-class string
+comparisons. User `def`s and `let`-bound names may shadow primitive names;
+the checker consults the local/top-level environment before the primitive
+table, matching the compiler's resolution. `Math.and` and `Math.or` are
+ordinary strict library functions and are not desugared by name; only the
+`&&` and `||` syntax short-circuits, so importing or shadowing `Math` cannot
+change operator semantics.
 
 ## Bindings and recursion
 
@@ -130,8 +134,8 @@ Inside expressions:
   expected type.
 
 There is no linear-usage typing: using a variable zero, one, or many times is
-always allowed, because the compiler inserts `Era`, wires, or `Dup` trees from
-the use count.
+always allowed, because the compiler inserts `$Era`, wires, or `Dup` trees
+from the use count.
 
 ## Exhaustiveness
 

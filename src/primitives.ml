@@ -103,10 +103,12 @@ let camel_case text =
   text |> String.split_on_char '_' |> List.map String.capitalize_ascii
   |> String.concat ""
 
+(* Runtime/internal symbols are prefixed with ['$'], which the lexer cannot
+   produce, so user constructors never collide with compiler agents. *)
 let agent_symbol = function
-  | Str_eq -> "Eq"
-  | Str_lt -> "Lt"
-  | prim -> camel_case (name prim)
+  | Str_eq -> "$Eq"
+  | Str_lt -> "$Lt"
+  | prim -> "$" ^ camel_case (name prim)
 
 let arg_types = function
   | Add | Mul | Sub | Div | Mod | Eq | Neq | Lt | Leq | Gt | Geq -> [
@@ -141,12 +143,9 @@ let uses_world = function
 
 let signature prim = Types.TArrow (arg_types prim, result_type prim)
 
-(* First-class primitive values. Comparisons are overloaded over Nat and
-   String at direct call sites; as values they get a fresh argument type that
-   the enclosing program can instantiate independently. *)
-let scheme prim =
-  if is_overloaded_comparison prim then
-    let arg = Types.new_var () in
-    Types.generalize Types.IntSet.empty
-      (Types.TArrow ([ arg; arg ], Types.TAdt ("Bool", [])))
-  else Types.Forall ([], signature prim)
+(* Direct calls to comparisons are checked specially by [Type_checker] and
+   accept Nat or String operands. As first-class values they use the historic
+   monomorphic Nat signature: one polymorphic scheme would admit unsupported
+   types such as ADTs and functions, while string comparisons are available
+   first-class as [str_eq] and [str_lt]. *)
+let scheme prim = Types.Forall ([], signature prim)

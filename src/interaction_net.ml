@@ -153,6 +153,11 @@ let empty_net =
     next_dup_label = 0;
   }
 
+let world_symbol = "$World"
+let era_symbol = "$Era"
+let root_symbol = "$Root"
+let dup_symbol = "$Dup"
+
 let program_arguments = ref []
 
 let set_program_arguments args = program_arguments := args
@@ -244,7 +249,7 @@ let new_dup = new_dup_agent
 let new_labeled_dup = new_labeled_dup_agent
 
 let new_agent ?(payload = PNone) symbol arity net =
-  if symbol = "Dup" then
+  if symbol = dup_symbol then
     if arity = 2 then new_dup_agent net
     else invalid_arg "new_agent: Dup always has arity 2; use new_dup_agent"
   else add_agent ~payload (Named symbol) arity net
@@ -305,7 +310,7 @@ let create_rulebook () : rulebook =
   { ordinary_rules = Hashtbl.create 64; value_symbols = Hashtbl.create 64 }
 
 let def_rule rules s1 s2 (f : rule) =
-  if s1 = "Dup" || s2 = "Dup" then
+  if s1 = dup_symbol || s2 = dup_symbol then
     invalid_arg
       "def_rule: Dup is runtime-labeled; use install_value_rules for structural duplication";
   Hashtbl.replace rules.ordinary_rules (s1, s2) f;
@@ -314,11 +319,11 @@ let def_rule rules s1 s2 (f : rule) =
         f b a ifc2 ifc1 net)
 
 let erase_port port net =
-  let e, net = new_agent "Era" 0 net in
+  let e, net = new_agent era_symbol 0 net in
   connect (e, 0) port net
 
 let install_value_rules rules name arity =
-  if name = "Dup" then
+  if name = dup_symbol then
     invalid_arg "install_value_rules: Dup is reserved for runtime duplicators";
   if arity < 0 then invalid_arg "install_value_rules: arity must be non-negative";
   (match Hashtbl.find_opt rules.value_symbols name with
@@ -328,7 +333,7 @@ let install_value_rules rules name arity =
            "install_value_rules: %s was already registered with arity %d (not %d)"
            name registered_arity arity)
   | _ -> Hashtbl.replace rules.value_symbols name arity);
-  def_rule rules name "Era" (fun _value _era ifcValue _ifcEra net ->
+  def_rule rules name era_symbol (fun _value _era ifcValue _ifcEra net ->
       List.fold_left (fun net field -> erase_port field net) net ifcValue)
 
 let install_constructor_rules = install_value_rules
@@ -353,7 +358,7 @@ let new_bool value net =
 
 let finish_world_effect make_result result world_out net =
   let result_agent, net = make_result net in
-  let world, net = new_agent "World" 0 net in
+  let world, net = new_agent world_symbol 0 net in
   net |> connect (result_agent, 0) result |> connect (world, 0) world_out
 
 let start_world_wait wait_symbol payload result world_in world_out net =
@@ -363,7 +368,7 @@ let start_world_wait wait_symbol payload result world_in world_out net =
   |> connect (wait, 2) world_out
 
 let install_arithmetic_rules rules =
-  def_rule rules "Nat" "Succ" (fun nat _succ ifcNat ifcSucc net ->
+  def_rule rules "Nat" "$Succ" (fun nat _succ ifcNat ifcSucc net ->
       match (nat.payload, ifcNat, ifcSucc) with
       | PNat n, [], [ result ] ->
           let result_agent, net = new_nat (checked_add n 1) net in
@@ -394,16 +399,16 @@ let install_arithmetic_rules rules =
     erase_port rhs net
   in
   let passthrough_zero rhs result net = connect rhs result net in
-  install_binary_nat "Add" "$AddConst" ~on_zero:passthrough_zero checked_add;
-  install_binary_nat "Mul" "$MulConst" ~on_zero:zero_short_circuit
+  install_binary_nat "$Add" "$AddConst" ~on_zero:passthrough_zero checked_add;
+  install_binary_nat "$Mul" "$MulConst" ~on_zero:zero_short_circuit
     (fun first second -> checked_mul first second);
-  install_binary_nat "Sub" "$SubConst" ~on_zero:zero_short_circuit
+  install_binary_nat "$Sub" "$SubConst" ~on_zero:zero_short_circuit
     (fun first second -> if first > second then first - second else 0);
-  install_binary_nat "Div" "$DivConst" ~on_zero:zero_short_circuit
+  install_binary_nat "$Div" "$DivConst" ~on_zero:zero_short_circuit
     (fun first second -> if second = 0 then 0 else first / second);
-  install_binary_nat "Mod" "$ModConst" ~on_zero:zero_short_circuit
+  install_binary_nat "$Mod" "$ModConst" ~on_zero:zero_short_circuit
     (fun first second -> if second = 0 then 0 else first mod second);
-  def_rule rules "Nat" "SumTo" (fun nat _op ifcNat ifcOp net ->
+  def_rule rules "Nat" "$SumTo" (fun nat _op ifcNat ifcOp net ->
       match (nat.payload, ifcNat, ifcOp) with
       | PNat n, [], [ result ] ->
           let sum =
@@ -416,15 +421,17 @@ let install_arithmetic_rules rules =
 
 let install_comparison_rules rules =
   let install_nat symbol predicate =
-    def_rule rules "Nat" symbol (fun nat _op ifcNat ifcOp net ->
+    let op_symbol = "$" ^ symbol in
+    let pending_symbol = op_symbol ^ "Const" in
+    def_rule rules "Nat" op_symbol (fun nat _op ifcNat ifcOp net ->
         match (nat.payload, ifcNat, ifcOp) with
         | PNat n, [], [ rhs; result ] ->
             let pending, net =
-              new_agent ~payload:(PNat n) ("$" ^ symbol ^ "Const") 1 net
+              new_agent ~payload:(PNat n) pending_symbol 1 net
             in
             net |> connect (pending, 0) rhs |> connect (pending, 1) result
         | _ -> assert false);
-    def_rule rules "Nat" ("$" ^ symbol ^ "Const")
+    def_rule rules "Nat" pending_symbol
       (fun nat pending ifcNat ifcPending net ->
         match (nat.payload, pending.payload, ifcNat, ifcPending) with
         | PNat second, PNat first, [], [ result ] ->
@@ -433,15 +440,17 @@ let install_comparison_rules rules =
         | _ -> assert false)
   in
   let install_string symbol predicate =
-    def_rule rules "String" symbol (fun string _op ifcString ifcOp net ->
+    let op_symbol = "$" ^ symbol in
+    let pending_symbol = op_symbol ^ "Const" in
+    def_rule rules "String" op_symbol (fun string _op ifcString ifcOp net ->
         match (string.payload, ifcString, ifcOp) with
         | PString first, [], [ rhs; result ] ->
             let pending, net =
-              new_agent ~payload:(PString first) ("$" ^ symbol ^ "Const") 1 net
+              new_agent ~payload:(PString first) pending_symbol 1 net
             in
             net |> connect (pending, 0) rhs |> connect (pending, 1) result
         | _ -> assert false);
-    def_rule rules "String" ("$" ^ symbol ^ "Const")
+    def_rule rules "String" pending_symbol
       (fun string pending ifcString ifcPending net ->
         match (string.payload, pending.payload, ifcString, ifcPending) with
         | PString second, PString first, [], [ result ] ->
@@ -465,13 +474,13 @@ let install_comparison_rules rules =
     comparisons
 
 let install_string_rules rules =
-  def_rule rules "Nat" "ShowNat" (fun nat _show ifcNat ifcShow net ->
+  def_rule rules "Nat" "$ShowNat" (fun nat _show ifcNat ifcShow net ->
       match (nat.payload, ifcNat, ifcShow) with
       | PNat n, [], [ result ] ->
           let string, net = new_string (string_of_int n) net in
           connect (string, 0) result net
       | _ -> assert false);
-  def_rule rules "String" "Concat" (fun string _concat ifcString ifcConcat net ->
+  def_rule rules "String" "$Concat" (fun string _concat ifcString ifcConcat net ->
       match (string.payload, ifcString, ifcConcat) with
       | PString prefix, [], [ rhs; result ] ->
           let pending, net =
@@ -486,14 +495,14 @@ let install_string_rules rules =
           let string, net = new_string (prefix ^ suffix) net in
           connect (string, 0) result net
       | _ -> assert false);
-  def_rule rules "String" "StrLength"
+  def_rule rules "String" "$StrLength"
     (fun string _op ifcString ifcOp net ->
       match (string.payload, ifcString, ifcOp) with
       | PString text, [], [ result ] ->
           let n, net = new_nat (String.length text) net in
           connect (n, 0) result net
       | _ -> assert false);
-  def_rule rules "String" "StrSlice"
+  def_rule rules "String" "$StrSlice"
     (fun string _op ifcString ifcOp net ->
       match (string.payload, ifcString, ifcOp) with
       | PString text, [], [ start; stop; result ] ->
@@ -527,13 +536,13 @@ let install_string_rules rules =
       | _ -> assert false)
 
 let install_io_rules rules =
-  def_rule rules "String" "Print" (fun string _print ifcString ifcPrint net ->
+  def_rule rules "String" "$Print" (fun string _print ifcString ifcPrint net ->
       match (string.payload, ifcString, ifcPrint) with
       | PString text, [], [ result; world_in; world_out ] ->
           start_world_wait "$PrintWait" (PString text) result world_in world_out
             net
       | _ -> assert false);
-  def_rule rules "World" "$PrintWait"
+  def_rule rules world_symbol "$PrintWait"
     (fun _world wait ifcWorld ifcWait net ->
       match (wait.payload, ifcWorld, ifcWait) with
       | PString text, [], [ result; world_out ] ->
@@ -547,36 +556,36 @@ let install_io_rules rules =
         | [], [ result; world_in; world_out ] ->
             start_world_wait wait_symbol PNone result world_in world_out net
         | _ -> assert false);
-    def_rule rules "World" wait_symbol
+    def_rule rules world_symbol wait_symbol
       (fun _world _pending ifcWorld ifcPending net ->
         match (ifcWorld, ifcPending) with
         | [], [ result; world_out ] ->
             finish_world_effect (new_string (read_text ())) result world_out net
         | _ -> assert false)
   in
-  install_nullary_read "ReadLine" "$ReadLineWait" read_line_text;
-  install_nullary_read "ReadStdin" "$ReadStdinWait" read_stdin_text;
-  def_rule rules "$nullary" "Argc" (fun _trigger _op ifcTrigger ifcOp net ->
+  install_nullary_read "$ReadLine" "$ReadLineWait" read_line_text;
+  install_nullary_read "$ReadStdin" "$ReadStdinWait" read_stdin_text;
+  def_rule rules "$nullary" "$Argc" (fun _trigger _op ifcTrigger ifcOp net ->
       match (ifcTrigger, ifcOp) with
       | [], [ result ] ->
           let n, net = new_nat (List.length !program_arguments) net in
           connect (n, 0) result net
       | _ -> assert false);
-  def_rule rules "String" "ReadFile"
+  def_rule rules "String" "$ReadFile"
     (fun string _op ifcString ifcOp net ->
       match (string.payload, ifcString, ifcOp) with
       | PString path, [], [ result; world_in; world_out ] ->
           start_world_wait "$ReadFileWait" (PString path) result world_in
             world_out net
       | _ -> assert false);
-  def_rule rules "World" "$ReadFileWait"
+  def_rule rules world_symbol "$ReadFileWait"
     (fun _world pending ifcWorld ifcPending net ->
       match (pending.payload, ifcWorld, ifcPending) with
       | PString path, [], [ result; world_out ] ->
           let text = read_file_text path in
           finish_world_effect (new_string text) result world_out net
       | _ -> assert false);
-  def_rule rules "String" "WriteFile"
+  def_rule rules "String" "$WriteFile"
     (fun string _op ifcString ifcOp net ->
       match (string.payload, ifcString, ifcOp) with
       | PString path, [], [ content; result; world_in; world_out ] ->
@@ -589,7 +598,7 @@ let install_io_rules rules =
           |> connect (pending, 2) result
           |> connect (pending, 3) world_out
       | _ -> assert false);
-  def_rule rules "World" "$WriteFileWait"
+  def_rule rules world_symbol "$WriteFileWait"
     (fun _world pending ifcWorld ifcPending net ->
       match (ifcWorld, ifcPending) with
       | [], [ content; result; world_out ] ->
@@ -608,7 +617,7 @@ let install_io_rules rules =
           write_file_text path content;
           finish_world_effect (new_nat 0) result world_out net
       | _ -> assert false);
-  def_rule rules "Nat" "Argv" (fun nat _op ifcNat ifcOp net ->
+  def_rule rules "Nat" "$Argv" (fun nat _op ifcNat ifcOp net ->
       match (nat.payload, ifcNat, ifcOp) with
       | PNat index, [], [ result ] ->
           let args = !program_arguments in
@@ -623,7 +632,7 @@ let install_io_rules rules =
 let install_builtin_rules rules =
   List.iter
     (fun name -> install_value_rules rules name 0)
-    [ "Nat"; "String"; "True"; "False"; "World" ];
+    [ "Nat"; "String"; "True"; "False"; world_symbol ];
   install_arithmetic_rules rules;
   install_comparison_rules rules;
   install_string_rules rules;
@@ -770,7 +779,7 @@ let choose_step ~rules ~strategy net =
   | First -> choose_deterministic ~rules net
   | Random -> choose_random ~rules net
 
-let fire_choice net (a1, b1, a, b, rule) =
+let fire_choice ?(record_log = true) net (a1, b1, a, b, rule) =
   let lookup aid slot =
     match PortMap.find_opt (aid, slot) net.wires with
     | Some p -> p
@@ -784,11 +793,15 @@ let fire_choice net (a1, b1, a, b, rule) =
   let ifc2 = List.init b.arity (fun i -> lookup b1 (i + 1)) in
   let net = remove_agent a1 net in
   let net = remove_agent b1 net in
+  let net = rule a b ifc1 ifc2 net in
   let fired =
-    (display_symbol (string_of_agent_identity a.symbol),
-     display_symbol (string_of_agent_identity b.symbol))
+    if record_log then
+      Some
+        ( display_symbol (string_of_agent_identity a.symbol),
+          display_symbol (string_of_agent_identity b.symbol) )
+    else None
   in
-  (rule a b ifc1 ifc2 net, fired)
+  (net, fired)
 
 let step ~rules ~strategy net =
   let net, choice = choose_step ~rules ~strategy net in
@@ -796,7 +809,9 @@ let step ~rules ~strategy net =
   | None -> None
   | Some choice ->
       let net, fired = fire_choice net choice in
-      Some (net, fired)
+      (match fired with
+      | Some fired -> Some (net, fired)
+      | None -> assert false)
 
 let take_front count items =
   let rec loop remaining acc = function
@@ -806,7 +821,7 @@ let take_front count items =
   in
   loop count [] items
 
-let run ?max_steps ?on_output ~rules ~strategy net =
+let run ?(record_log = false) ?max_steps ?on_output ~rules ~strategy net =
   let steps = ref 0 in
   let emitted = ref net.output_committed in
   let notify_output net' =
@@ -821,7 +836,7 @@ let run ?max_steps ?on_output ~rules ~strategy net =
   let rec loop net log =
     let net, choice = choose_step ~rules ~strategy net in
     match choice with
-    | None -> (net, List.rev log)
+    | None -> (net, !steps, List.rev log)
     | Some choice -> (
         match max_steps with
         | Some limit when !steps >= limit ->
@@ -830,17 +845,24 @@ let run ?max_steps ?on_output ~rules ~strategy net =
                  "step limit exceeded: reduction needs more than %d interaction(s)"
                  limit)
         | _ ->
-            let net', fired = fire_choice net choice in
+            let net', fired =
+              fire_choice ~record_log net choice
+            in
             incr steps;
             notify_output net';
-            loop net' (fired :: log))
+            let log =
+              match (record_log, fired) with
+              | true, Some fired -> fired :: log
+              | _ -> log
+            in
+            loop net' log)
   in
   loop net []
 
 let show_log log =
   log
-  |> List.map (fun (left, right) -> left ^ "><" ^ right)
-  |> String.concat ", "
+  |> List.rev_map (fun (left, right) -> left ^ "><" ^ right)
+  |> List.rev |> String.concat ", "
 
 let build_num n net =
   if n < 0 then invalid_arg "build_num expects a natural number"
@@ -942,7 +964,7 @@ let readback net port =
   | Some n -> n
   | None -> failwith "readback: normal form is not a nat"
 
-let make_root net = new_agent "Root" 1 net
+let make_root net = new_agent root_symbol 1 net
 
 let attach_root port net =
   let root, net = make_root net in

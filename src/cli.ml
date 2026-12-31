@@ -70,10 +70,12 @@ let usage () =
      \         | expr + expr | expr - expr | expr * expr | expr / expr\n\
      \         | expr % expr | expr == expr | expr != expr\n\
      \         | expr < expr | expr <= expr | expr > expr | expr >= expr\n\
+     \         | expr && expr | expr || expr\n\
      \         | (expr)\n\
      \    \n\
-     \  * / % bind tighter than + -, which bind tighter than comparisons;\n\
-     \    if/then/else desugars over the core Bool type.\n"
+     \  * / % bind tighter than + -, which bind tighter than comparisons,\n\
+     \  which bind tighter than &&, which binds tighter than ||. && and ||\n\
+     \  short-circuit. if/then/else desugars over the core Bool type.\n"
   in
   print_string text
 
@@ -177,6 +179,7 @@ let execute cfg loaded =
         Driver.run_loaded ~type_check:(not cfg.no_type_check)
           ~allow_undeclared_constructors:cfg.allow_undeclared_constructors
           ?max_steps:cfg.max_steps ~strategy:cfg.strategy ?seed:cfg.seed
+          ~trace:cfg.trace
           ~on_output:(fun text ->
             print_string text;
             flush stdout)

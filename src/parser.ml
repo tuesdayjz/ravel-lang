@@ -177,7 +177,7 @@ and parse_expr st =
   | Token.TFun -> parse_lambda st
   | Token.TIf -> parse_if st
   | Token.TMatch -> parse_match st
-  | _ -> parse_comparison st
+  | _ -> parse_logical_or st
 
 and parse_let st =
   expect st (function Token.TLet -> true | _ -> false) "expected 'let'";
@@ -289,6 +289,40 @@ and parse_match st =
     | _ -> List.rev acc
   in
   Ast.Match (scrutinee, loop [ first ])
+
+and parse_logical_or st =
+  let rec loop lhs =
+    match current_kind st with
+    | Token.TOr ->
+        advance st;
+        let rhs = parse_logical_and st in
+        loop
+          (Ast.Match
+             ( lhs,
+               [
+                 (Ast.PConstr ("True", []), Ast.Constr ("True", []));
+                 (Ast.PConstr ("False", []), rhs);
+               ] ))
+    | _ -> lhs
+  in
+  loop (parse_logical_and st)
+
+and parse_logical_and st =
+  let rec loop lhs =
+    match current_kind st with
+    | Token.TAnd ->
+        advance st;
+        let rhs = parse_comparison st in
+        loop
+          (Ast.Match
+             ( lhs,
+               [
+                 (Ast.PConstr ("True", []), rhs);
+                 (Ast.PConstr ("False", []), Ast.Constr ("False", []));
+               ] ))
+    | _ -> lhs
+  in
+  loop (parse_comparison st)
 
 and parse_comparison st =
   parse_infix st parse_additive

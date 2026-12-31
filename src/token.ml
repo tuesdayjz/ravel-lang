@@ -34,6 +34,8 @@ type kind =
   | TLe
   | TGt
   | TGe
+  | TAnd
+  | TOr
   | TDot
   | TEOF
 

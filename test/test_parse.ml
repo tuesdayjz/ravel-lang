@@ -226,6 +226,41 @@ let run () =
         }
         program);
 
+  Test_support.run_test "parse_logical_operators_and_precedence" (fun () ->
+      let true_ = Ast.Constr ("True", []) in
+      let false_ = Ast.Constr ("False", []) in
+      let and_ lhs rhs =
+        Ast.Match
+          ( lhs,
+            [
+              (Ast.PConstr ("True", []), rhs);
+              (Ast.PConstr ("False", []), false_);
+            ] )
+      in
+      let or_ lhs rhs =
+        Ast.Match
+          ( lhs,
+            [
+              (Ast.PConstr ("True", []), true_);
+              (Ast.PConstr ("False", []), rhs);
+            ] )
+      in
+      let check label source expected =
+        Test_support.assert_program_equal label
+          {
+            Ast.imports = [];
+            type_definitions = [];
+            definitions = [];
+            main = expected;
+            main_pos = Test_support.dummy_pos;
+          }
+          (Parser.parse source)
+      in
+      check "parse && binds tighter than ||" "True && False || True"
+        (or_ (and_ true_ false_) true_);
+      check "parse || with nested &&" "False || True && False"
+        (or_ false_ (and_ true_ false_)));
+
   Test_support.run_test "parse_function_types_in_data" (fun () ->
       let actual =
         Parser.parse "data B = B((Nat) -> Nat)\n\ndata F = F((Nat, Nat) -> Nat)\n\n0"

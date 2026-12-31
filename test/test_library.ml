@@ -71,6 +71,11 @@ if unwrap(Flag(True)) then 1 else 0
       assert_nat "library_local_override" 100
         (run_from override_dir "import List\n\nList.length(List.Nil)"));
 
+  Test_support.run_test "library_math_override_not_rewritten" (fun () ->
+      assert_nat "library_math_override_not_rewritten" 85
+        (run_from override_dir
+           "import Math\n\nadd(Math.and(True, True), Math.or(False, False))"));
+
   Test_support.run_test "library_missing_module_mentions_stdlib" (fun () ->
       Test_support.expect_compile_error_contains
         "library_missing_module_mentions_stdlib" "standard library"

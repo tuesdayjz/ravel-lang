@@ -68,7 +68,7 @@ let tokenize source =
       | '(' -> single Token.TLParen
       | ')' -> single Token.TRParen
       | ',' -> single Token.TComma
-      | '|' -> single Token.TPipe
+      | '|' -> single_or (two_char '|' Token.TOr) Token.TPipe
       | '.' -> single Token.TDot
       | '+' -> single Token.TPlus
       | '-' -> single_or (two_char '>' Token.TArrow) Token.TMinus
@@ -82,6 +82,12 @@ let tokenize source =
           | Some result -> result
           | None ->
               Ravel_error.parse_error start_pos "unexpected character '!'")
+      | '&' -> (
+          match two_char '&' Token.TAnd with
+          | Some result -> result
+          | None ->
+              Ravel_error.parse_error start_pos
+                "unexpected character '&'; use '&&' for logical and")
       | '=' -> single_or (two_char '=' Token.TEqEq) Token.TEqual
       | '"' ->
           let buffer = Buffer.create 16 in

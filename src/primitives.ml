@@ -1,60 +1,152 @@
 (* Central metadata for built-in operations. Keeping names, types, arities and
-   runtime agent symbols in one table avoids separate special cases in the
-   parser, type checker, compiler and interaction-net runtime. *)
+   runtime agent symbols in one module keeps the parser, type checker,
+   compiler and interaction-net runtime in sync. *)
 
 type t =
   | Add
   | Mul
+  | Sub
+  | Div
+  | Mod
+  | Sum_to
   | Eq
+  | Neq
   | Lt
+  | Leq
+  | Gt
+  | Geq
   | Print
   | Concat
   | Show_nat
+  | Str_eq
+  | Str_lt
+  | Str_length
+  | Str_slice
+  | Read_line
+  | Read_stdin
+  | Read_file
+  | Write_file
+  | Argc
+  | Argv
 
-let all = [ Add; Mul; Eq; Lt; Print; Concat; Show_nat ]
+let all =
+  [
+    Add;
+    Mul;
+    Sub;
+    Div;
+    Mod;
+    Sum_to;
+    Eq;
+    Neq;
+    Lt;
+    Leq;
+    Gt;
+    Geq;
+    Print;
+    Concat;
+    Show_nat;
+    Str_eq;
+    Str_lt;
+    Str_length;
+    Str_slice;
+    Read_line;
+    Read_stdin;
+    Read_file;
+    Write_file;
+    Argc;
+    Argv;
+  ]
 
 let name = function
   | Add -> "add"
   | Mul -> "mul"
+  | Sub -> "sub"
+  | Div -> "div"
+  | Mod -> "mod"
+  | Sum_to -> "sum_to"
   | Eq -> "eq"
+  | Neq -> "neq"
   | Lt -> "lt"
+  | Leq -> "leq"
+  | Gt -> "gt"
+  | Geq -> "geq"
   | Print -> "print"
   | Concat -> "concat"
   | Show_nat -> "show_nat"
+  | Str_eq -> "str_eq"
+  | Str_lt -> "str_lt"
+  | Str_length -> "str_length"
+  | Str_slice -> "str_slice"
+  | Read_line -> "read_line"
+  | Read_stdin -> "read_stdin"
+  | Read_file -> "read_file"
+  | Write_file -> "write_file"
+  | Argc -> "argc"
+  | Argv -> "argv"
 
-let of_name = function
-  | "add" -> Some Add
-  | "mul" -> Some Mul
-  | "eq" -> Some Eq
-  | "lt" -> Some Lt
-  | "print" -> Some Print
-  | "concat" -> Some Concat
-  | "show_nat" -> Some Show_nat
-  | _ -> None
+let of_name input =
+  match input with
+  | "nat_sub" -> Some Sub
+  | "nat_div" -> Some Div
+  | "nat_mod" -> Some Mod
+  | "nat_sum_to" -> Some Sum_to
+  | "nat_neq" -> Some Neq
+  | "nat_leq" -> Some Leq
+  | "nat_gt" -> Some Gt
+  | "nat_geq" -> Some Geq
+  | _ -> List.find_opt (fun prim -> name prim = input) all
+
+let value_symbol prim = "$prim:" ^ name prim
+
+let camel_case text =
+  text |> String.split_on_char '_' |> List.map String.capitalize_ascii
+  |> String.concat ""
 
 let agent_symbol = function
-  | Add -> "Add"
-  | Mul -> "Mul"
-  | Eq -> "Eq"
-  | Lt -> "Lt"
-  | Print -> "Print"
-  | Concat -> "Concat"
-  | Show_nat -> "ShowNat"
-
-let arity = function
-  | Add | Mul | Eq | Lt | Concat -> 2
-  | Print | Show_nat -> 1
-
-let result_type = function
-  | Add | Mul | Print -> Types.TNat
-  | Eq | Lt -> Types.TAdt ("Bool", [])
-  | Concat | Show_nat -> Types.TString
+  | Str_eq -> "Eq"
+  | Str_lt -> "Lt"
+  | prim -> camel_case (name prim)
 
 let arg_types = function
-  | Add | Mul | Eq | Lt -> [ Types.TNat; Types.TNat ]
-  | Print -> [ Types.TString ]
-  | Concat -> [ Types.TString; Types.TString ]
-  | Show_nat -> [ Types.TNat ]
+  | Add | Mul | Sub | Div | Mod | Eq | Neq | Lt | Leq | Gt | Geq -> [
+      Types.TNat;
+      Types.TNat;
+    ]
+  | Print | Str_length | Read_file -> [ Types.TString ]
+  | Concat | Str_eq | Str_lt | Write_file -> [ Types.TString; Types.TString ]
+  | Show_nat | Sum_to | Argv -> [ Types.TNat ]
+  | Str_slice -> [ Types.TString; Types.TNat; Types.TNat ]
+  | Read_line | Read_stdin | Argc -> []
 
-let signature prim =
-  Types.TArrow (arg_types prim, result_type prim)
+let arity prim = List.length (arg_types prim)
+
+let result_type = function
+  | Add | Mul | Sub | Div | Mod | Sum_to | Print | Write_file | Argc
+  | Str_length ->
+      Types.TNat
+  | Eq | Neq | Lt | Leq | Gt | Geq | Str_eq | Str_lt ->
+      Types.TAdt ("Bool", [])
+  | Concat | Show_nat | Str_slice | Read_line | Read_stdin | Read_file
+  | Argv ->
+      Types.TString
+
+let is_overloaded_comparison = function
+  | Eq | Neq | Lt | Leq | Gt | Geq -> true
+  | _ -> false
+
+let uses_world = function
+  | Print | Read_line | Read_stdin | Read_file | Write_file -> true
+  | _ -> false
+
+let signature prim = Types.TArrow (arg_types prim, result_type prim)
+
+(* First-class primitive values. Comparisons are overloaded over Nat and
+   String at direct call sites; as values they get a fresh argument type that
+   the enclosing program can instantiate independently. *)
+let scheme prim =
+  if is_overloaded_comparison prim then
+    let arg = Types.new_var () in
+    Types.generalize Types.IntSet.empty
+      (Types.TArrow ([ arg; arg ], Types.TAdt ("Bool", [])))
+  else Types.Forall ([], signature prim)

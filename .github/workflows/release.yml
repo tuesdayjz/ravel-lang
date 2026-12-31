@@ -1,0 +1,205 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version tag to release, e.g. v1.1.0 (default: CHANGES.md or next patch)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ secrets.GH_TOKEN }}
+  PACKAGE: ravel
+  OPAM_REPOSITORY: ocaml/opam-repository
+  OPAM_REPOSITORY_FORK: tuesdayjz/opam-repository
+
+jobs:
+  release:
+    if: github.repository == 'tuesdayjz/ravel-lang'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check release token
+        run: |
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::Missing GH_TOKEN repository secret (classic PAT with 'repo' scope)."
+            exit 1
+          fi
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Configure Git
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config --global url."https://x-access-token:${GH_TOKEN}@github.com/".insteadOf "https://github.com/"
+          git config --global url."https://x-access-token:${GH_TOKEN}@github.com/".insteadOf "git@github.com:"
+
+      - name: Determine release version
+        id: version
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          SEMVER = re.compile(r"^v\d+\.\d+\.\d+$")
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True).strip()
+
+          def version_key(tag):
+              return tuple(int(part) for part in tag[1:].split("."))
+
+          def normalize(value):
+              value = value.strip()
+              if not value:
+                  return None
+              if not value.startswith("v"):
+                  value = "v" + value
+              if not SEMVER.match(value):
+                  raise SystemExit(
+                      f"error: invalid release version {value!r}; expected vMAJOR.MINOR.PATCH"
+                  )
+              return value
+
+          tags = sorted(
+              (tag for tag in git("tag", "--list", "v*").splitlines() if SEMVER.match(tag)),
+              key=version_key,
+          )
+          latest = tags[-1] if tags else None
+          head_tags = sorted(
+              (
+                  tag
+                  for tag in git("tag", "--points-at", "HEAD", "--list", "v*").splitlines()
+                  if SEMVER.match(tag)
+              ),
+              key=version_key,
+          )
+
+          explicit = normalize(os.environ.get("INPUT_VERSION", ""))
+          if explicit:
+              candidate = explicit
+          elif head_tags:
+              # Resume a release whose tag was already created for this commit.
+              candidate = head_tags[-1]
+          else:
+              changelog_version = None
+              for line in Path("CHANGES.md").read_text(encoding="utf-8").splitlines():
+                  match = re.match(
+                      r"^##\s+\[?v?(\d+\.\d+\.\d+)\]?(?:\s|$)", line
+                  )
+                  if match:
+                      changelog_version = "v" + match.group(1)
+                      break
+
+              if changelog_version and (
+                  latest is None
+                  or (version_key(changelog_version), changelog_version)
+                  > (version_key(latest), latest)
+              ):
+                  candidate = changelog_version
+              elif latest is None:
+                  candidate = "v0.1.0"
+              else:
+                  major, minor, patch = version_key(latest)
+                  candidate = f"v{major}.{minor}.{patch + 1}"
+
+          if latest and candidate != latest and (
+              (version_key(candidate), candidate) <= (version_key(latest), latest)
+          ):
+              raise SystemExit(
+                  f"error: release version {candidate} must be newer than latest tag {latest}"
+              )
+          if candidate in tags and candidate not in head_tags:
+              raise SystemExit(
+                  f"error: tag {candidate} already exists on a different commit"
+              )
+
+          print(f"Releasing {candidate}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"tag={candidate}\n")
+          PY
+
+      - name: Set up OCaml
+        uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: "5.2.x"
+          dune-cache: true
+
+      - name: Install dependencies
+        run: |
+          opam install . --deps-only --with-test -y
+          opam install dune-release.2.2.1 -y
+
+      - name: Build
+        run: opam exec -- dune build @all
+
+      - name: Test
+        run: opam exec -- dune runtest
+
+      - name: Lint release metadata
+        run: opam exec -- dune-release lint
+
+      - name: Create and push tag
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            opam exec -- dune-release tag "${TAG}" --yes
+          fi
+          if ! git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            git push origin "refs/tags/${TAG}"
+          fi
+
+      - name: Create distribution archive
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: opam exec -- dune-release distrib --tag "${TAG}"
+
+      - name: Publish GitHub release
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          DUNE_RELEASE_GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: opam exec -- dune-release publish --tag "${TAG}" --yes
+
+      - name: Create opam package
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: opam exec -- dune-release opam pkg -p "${PACKAGE}" --tag "${TAG}" --yes
+
+      - name: Submit to opam repository
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          DUNE_RELEASE_GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP}/opam-repository"
+          git clone --depth 1 "https://github.com/${OPAM_REPOSITORY}.git" "${RUNNER_TEMP}/opam-repository"
+          opam exec -- dune-release opam submit \
+            -p "${PACKAGE}" \
+            --tag "${TAG}" \
+            --opam-repo "${OPAM_REPOSITORY}" \
+            --remote-repo "git@github.com:${OPAM_REPOSITORY_FORK}" \
+            --local-repo "${RUNNER_TEMP}/opam-repository" \
+            --no-auto-open \
+            --yes

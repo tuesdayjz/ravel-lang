@@ -178,4 +178,95 @@ let run () =
 
   Test_support.run_test "parse_error" (fun () ->
       Test_support.expect_parse_error "parse_error" (fun () ->
-          Parser.parse (Test_support.read_case (cases_dir ^ "/parse_error_missing_paren.rvl"))))
+          Parser.parse (Test_support.read_case (cases_dir ^ "/parse_error_missing_paren.rvl"))));
+
+  Test_support.run_test "parse_new_operators_and_precedence" (fun () ->
+      let program = Parser.parse "10 - 2 * 3 / 1 % 2 > 1 <= 2 != 3" in
+      let expected =
+        Ast.Primitive
+          ( "neq",
+            [
+              Ast.Primitive
+                ( "leq",
+                  [
+                    Ast.Primitive
+                      ( "gt",
+                        [
+                          Ast.Primitive
+                            ( "sub",
+                              [
+                                Ast.Int 10;
+                                Ast.Primitive
+                                  ( "mod",
+                                    [
+                                      Ast.Primitive
+                                        ( "div",
+                                          [
+                                            Ast.Primitive
+                                              ("mul", [ Ast.Int 2; Ast.Int 3 ]);
+                                            Ast.Int 1;
+                                          ] );
+                                      Ast.Int 2;
+                                    ] );
+                              ] );
+                          Ast.Int 1;
+                        ] );
+                    Ast.Int 2;
+                  ] );
+              Ast.Int 3;
+            ] )
+      in
+      Test_support.assert_program_equal "parse_new_operators_and_precedence"
+        {
+          Ast.imports = [];
+          type_definitions = [];
+          definitions = [];
+          main = expected;
+          main_pos = Test_support.dummy_pos;
+        }
+        program);
+
+  Test_support.run_test "parse_function_types_in_data" (fun () ->
+      let actual =
+        Parser.parse "data B = B((Nat) -> Nat)\n\ndata F = F((Nat, Nat) -> Nat)\n\n0"
+      in
+      let fn args result =
+        Ast.TyArrow
+          ( List.map (fun name -> Ast.TyName (name, [])) args,
+            Ast.TyName (result, []) )
+      in
+      let expected =
+        {
+          Ast.imports = [];
+          type_definitions =
+            [
+              {
+                Ast.type_name = "B";
+                type_params = [];
+                constructors =
+                  [
+                    {
+                      Ast.ctor_name = "B";
+                      ctor_fields = Some [ fn [ "Nat" ] "Nat" ];
+                    };
+                  ];
+              };
+              {
+                Ast.type_name = "F";
+                type_params = [];
+                constructors =
+                  [
+                    {
+                      Ast.ctor_name = "F";
+                      ctor_fields = Some [ fn [ "Nat"; "Nat" ] "Nat" ];
+                    };
+                  ];
+              };
+            ];
+          definitions = [];
+          main = Ast.Int 0;
+          main_pos = Test_support.dummy_pos;
+        }
+      in
+      Test_support.assert_program_equal "parse_function_types_in_data" expected
+        actual)

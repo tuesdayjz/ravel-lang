@@ -31,32 +31,44 @@ Ordered foundations first; do not start later items before earlier ones.
       keep the old monomorphic behavior. Covered by
       `typecheck_parametric_adt_signatures`, `typecheck_parametric_constructor_mismatch`,
       and `eval_parametric_tree`.
-- [x] **Active-pair queue**: the net maintains a `PairSet` of active pairs
-      updated on every connect/remove instead of scanning all agents, and the
-      reducer picks only from reducible pairs. `add(100000000, 1)` is a
-      constant-size native interaction rather than a unary net, and
-      `sum_to(200)` scales linearly. Covered by `eval_native_arithmetic`,
-      `eval_huge_native_nat`, `eval_sum_to_scaling`, and `confluence_work_pool`.
+- [x] **Active-pair queue**: the net maintains a persistent order-statistic
+      treap `PairSet` updated on every connect/remove instead of scanning all
+      agents, and the reducer picks only from reducible pairs. `first` uses
+      the minimum pair and `random` selects by uniform rank, both `O(log W)`;
+      pairs with no rule are permanently inert and dropped lazily.
+      `add(100000000, 1)` is a constant-size native interaction rather than a
+      unary net, and `sum_to(200)` scales linearly. Covered by
+      `eval_native_arithmetic`, `eval_huge_native_nat`, `eval_sum_to_scaling`,
+      `confluence_work_pool`, and `eval_fib_18_performance`.
 - [x] **Formal semantics document**: `SEMANTICS.md` records the agent model,
       reduction rules, compilation pipeline, current strict evaluation
-      strategy (`drop loop(0) in 1` does not terminate), confluence, and the
-      sharing/optimal-reduction limitation. The confluence regression test
-      `confluence_work_pool` reduces `work_pool.rvl` to `86` in `116` steps
-      under `first` and `random` seeds 1 and 7.
+      strategy (`drop loop(0) in 1` does not terminate) with the direct
+      `Math.and`/`Math.or` short-circuit exception, world-token effect ordering,
+      confluence, and the sharing/optimal-reduction limitation. The confluence
+      regression test `confluence_work_pool` reduces `work_pool.rvl` to `86`
+      in `117` steps under `first` and `random` seeds 1 and 7.
 - [x] **Standard library helpers**: originally delivered as an embedded
       prelude; superseded by the P1.5 checkpoint below, which keeps only core
       `Bool` in the language and moves helpers into importable modules.
 - [x] **Strings and output**: string literals, native `String` payloads,
-      `concat`, `print` (returning `Nat(0)`), `show_nat`, and captured output
-      via `Driver.run_result.output`; `String.print_line` is a library helper.
-      Covered by `eval_strings_output` and
-      `typecheck_string_and_output_primitives`.
+      `concat`, `print` (returning `Nat(0)`), `show_nat`, string
+      length/slice/equality/comparison primitives, and captured output via
+      `Driver.run_result.output`; `String.print_line` and the rest of `String`
+      are library helpers over native primitives. Print ordering is threaded
+      through a linear `World` token, so output is source-ordered under every
+      reduction strategy and CLI output is streamed before later runtime
+      errors. Covered by `eval_strings_output`,
+      `typecheck_string_and_output_primitives`, `eval_print_order_and_output`,
+      and `library_cli`.
 - [x] **Efficient arithmetic**: `Nat` values are native checked OCaml `int`
       payloads; surface `0`/`succ(...)` and zero/successor patterns remain.
-      Primitive add/mul/eq/lt/succ/show_nat rules run on payloads in `O(1)`
-      interactions (checked overflow raises a runtime error). Covered by
-      `eval_native_arithmetic`, `eval_huge_native_nat`, and
-      `eval_sum_to_scaling`.
+      Primitive `add`, `mul`, `sub`, `div`, `mod`, `sum_to`, comparison,
+      `succ`, and `show_nat` rules run on payloads in `O(1)` interactions
+      (checked overflow raises a runtime error; division by zero returns `0`).
+      Comparisons are overloaded over `Nat` and `String`; `Math` wrappers reuse
+      the native primitives. Covered by `eval_native_arithmetic`,
+      `eval_huge_native_nat`, `eval_sum_to_scaling`, `eval_operator_suite`, and
+      `eval_native_string_and_math_helpers`.
 - [x] **Modules / multi-file programs**: `import Foo` resolves sibling
       `Foo.rvl` first, then the embedded standard library, qualifies its
       types/constructors/functions with `Foo.`, and flattens modules in
@@ -66,12 +78,41 @@ Ordered foundations first; do not start later items before earlier ones.
       `eval_modules_nested_imports`, `module_with_main_rejected`,
       `missing_module_reported`, and `cyclic_module_import_reported`.
 - [x] **Ergonomic syntax sugar**: `if`/`then`/`else` over core `Bool`,
-      infix `+`, `*`, `==`, `<` with precedence (`*` > `+` > comparisons),
-      single-scrutinee `match ... with ... | ...`, string/int literals, and
-      `match` desugaring to generated top-level helper functions (sharing the
-      normal clause/exhaustiveness/typing pipeline). Covered by
-      `eval_syntax_sugar`, `typecheck_match_non_exhaustive`, and
-      `typecheck_if_condition_is_bool`.
+      infix `+`, `-`, `*`, `/`, `%`, `==`, `!=`, `<`, `<=`, `>`, `>=` with
+      precedence (`* / %` > `+ -` > comparisons), single-scrutinee
+      `match ... with ... | ...` including nested unparenthesized arms,
+      function types in `data` fields (`(Nat) -> Nat`, `(Nat, Nat) -> Nat`),
+      string/int literals, and `match` desugaring to generated top-level helper
+      functions (sharing the normal clause/exhaustiveness/typing pipeline).
+      Covered by `eval_syntax_sugar`, `eval_operator_suite`,
+      `eval_nested_unparenthesized_match`, `eval_function_type_in_data`,
+      `typecheck_match_non_exhaustive`, `typecheck_function_type_fields`,
+      `parse_new_operators_and_precedence`, and `parse_function_types_in_data`.
+- [x] **Pattern compiler scaling**: decision-tree switches branch only on
+      constructors relevant to the current column and share one compiled
+      default branch instead of testing every constructor in a family.
+      Covered by `eval_pattern_default_branch_and_wide_match`.
+- [x] **Stack-safe rendering**: readback, value printing, trace rendering,
+      and legacy unary `Nat` conversion are iterative, so deep results and
+      long traces do not overflow the OCaml stack. Covered by
+      `iterative_readback_value_and_trace`.
+- [x] **First-class primitives**: primitive names are valid first-class
+      values (`List.fold(xs, 0, add)`, `apply2(eq, ...)`) with polymorphic
+      comparison schemes; `--check` and runtime resolve shadowed bindings
+      consistently. Covered by `eval_first_class_primitives`,
+      `eval_shadowing_restores_outer_binding`, and
+      `typecheck_first_class_primitive`.
+- [x] **Short-circuit boolean helpers**: direct `Math.and`/`Math.or` calls
+      lower to matches so the right operand is only demanded when needed;
+      `Math.and(False, loop(0))` terminates under a small step budget.
+      Covered by `eval_short_circuit_boolean_helpers`.
+- [x] **I/O and CLI program arguments**: `read_line`, `read_stdin`,
+      `read_file`, `write_file`, `argc`, and `argv` are native world-threaded
+      primitives; the CLI streams output and accepts `-- PROGRAM_ARGS...`.
+      Covered by `eval_file_io_primitives` and `library_cli`.
+- [x] **Diagnostics hygiene**: generated `$match_*`, `$function:*`,
+      `$closure:*`, and `$prim:*` names are sanitized in values, traces, and
+      user-facing errors. Covered by `internal_names_hidden_in_values_and_traces`.
 
 ## P1.5 — Standard library checkpoint (before P2)
 

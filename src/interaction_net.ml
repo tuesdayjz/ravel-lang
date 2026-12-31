@@ -6,19 +6,124 @@ end)
 
 module IntMap = Map.Make (Int)
 
-module PairSet = Set.Make (struct
-  type t = int * int
+(* Persistent order-statistic treap for active pairs.  Besides the usual
+   insert/remove/minimum operations it supports O(log W) selection by rank,
+   which lets the random scheduler pick a uniformly random active pair without
+   copying or scanning the whole set on every step. *)
+module PairSet = struct
+  type key = int * int
 
-  let compare = compare
-end)
+  type t =
+    | Empty
+    | Node of key * int * t * t * int
 
+  let empty = Empty
+
+  let size = function Empty -> 0 | Node (_, _, _, _, size) -> size
+
+  let priority (a, b) =
+    let x = (a * 73856093) lxor (b * 19349663) in
+    let x = x lxor (x lsr 16) in
+    let x = x * 0x7feb352d in
+    let x = x lxor (x lsr 15) in
+    x land max_int
+
+  let rec mem key = function
+    | Empty -> false
+    | Node (k, _, left, right, _) ->
+        if key = k then true
+        else if key < k then mem key left
+        else mem key right
+
+  let rotate_right = function
+    | Node (k, p, Node (lk, lp, ll, lr, _), r, _) ->
+        let right = Node (k, p, lr, r, 1 + size lr + size r) in
+        Node (lk, lp, ll, right, 1 + size ll + size right)
+    | t -> t
+
+  let rotate_left = function
+    | Node (k, p, l, Node (rk, rp, rl, rr, _), _) ->
+        let left = Node (k, p, l, rl, 1 + size l + size rl) in
+        Node (rk, rp, left, rr, 1 + size left + size rr)
+    | t -> t
+
+  let rec add key = function
+    | Empty -> Node (key, priority key, Empty, Empty, 1)
+    | Node (k, p, left, right, _) as t ->
+        if key = k then t
+        else if key < k then
+          let left' = add key left in
+          let t' = Node (k, p, left', right, 1 + size left' + size right) in
+          if priority (match left' with Node (k', _, _, _, _) -> k' | Empty -> assert false)
+             < p
+          then rotate_right t'
+          else t'
+        else
+          let right' = add key right in
+          let t' = Node (k, p, left, right', 1 + size left + size right') in
+          if priority (match right' with Node (k', _, _, _, _) -> k' | Empty -> assert false)
+             < p
+          then rotate_left t'
+          else t'
+
+  let rec merge left right =
+    match (left, right) with
+    | Empty, t | t, Empty -> t
+    | Node (lk, lp, ll, lr, _), Node (rk, rp, rl, rr, _) ->
+        if lp < rp then
+          let merged = merge lr right in
+          Node (lk, lp, ll, merged, 1 + size ll + size merged)
+        else
+          let merged = merge left rl in
+          Node (rk, rp, merged, rr, 1 + size merged + size rr)
+
+  let rec remove key = function
+    | Empty -> Empty
+    | Node (k, p, left, right, _) ->
+        if key < k then
+          let left' = remove key left in
+          Node (k, p, left', right, 1 + size left' + size right)
+        else if key > k then
+          let right' = remove key right in
+          Node (k, p, left, right', 1 + size left + size right')
+        else merge left right
+
+  let rec min_elt_opt = function
+    | Empty -> None
+    | Node (k, _, Empty, _, _) -> Some k
+    | Node (_, _, left, _, _) -> min_elt_opt left
+
+  let rec kth index = function
+    | Empty -> invalid_arg "PairSet.kth"
+    | Node (k, _, left, right, _) ->
+        let left_size = size left in
+        if index < left_size then kth index left
+        else if index = left_size then k
+        else kth (index - left_size - 1) right
+
+  let rec fold f t acc =
+    match t with
+    | Empty -> acc
+    | Node (k, _, left, right, _) ->
+        let acc = fold f left acc in
+        let acc = f k acc in
+        fold f right acc
+
+  let elements t = List.rev (fold (fun k acc -> k :: acc) t [])
+
+  let cardinal = size
+end
 type port = int * int
 
 type dup_label = int
 
 type agent_identity = Named of string | Dup of dup_label
 
-type agent_payload = PNone | PNat of int | PString of string
+type agent_payload =
+  | PNone
+  | PNat of int
+  | PString of string
+  | PStringInt of string * int
 
 type agent = { symbol : agent_identity; arity : int; payload : agent_payload }
 
@@ -32,6 +137,7 @@ type net = {
   wires : port PortMap.t;
   active : PairSet.t;
   output : string list; (** printed chunks, stored in reverse order *)
+  output_committed : int; (** number of printed chunks emitted so far *)
   next_id : int;
   next_dup_label : dup_label;
 }
@@ -42,8 +148,58 @@ let empty_net =
     wires = PortMap.empty;
     active = PairSet.empty;
     output = [];
+    output_committed = 0;
     next_id = 0;
     next_dup_label = 0;
+  }
+
+let program_arguments = ref []
+
+let set_program_arguments args = program_arguments := args
+
+let read_line_text () =
+  try input_line stdin with End_of_file -> ""
+
+let read_stdin_text () =
+  let buffer = Buffer.create 256 in
+  (try
+     while true do
+       Buffer.add_char buffer (input_char stdin)
+     done
+   with End_of_file -> ());
+  Buffer.contents buffer
+
+let read_file_text path =
+  try
+    let ch = open_in_bin path in
+    try
+      let len = in_channel_length ch in
+      let text = really_input_string ch len in
+      close_in ch;
+      text
+    with exn ->
+      close_in_noerr ch;
+      raise exn
+  with Sys_error message ->
+    Ravel_error.runtime_error (Printf.sprintf "cannot read file '%s': %s" path message)
+
+let write_file_text path text =
+  try
+    let ch = open_out_bin path in
+    try
+      output_string ch text;
+      close_out ch
+    with exn ->
+      close_out_noerr ch;
+      raise exn
+  with Sys_error message ->
+    Ravel_error.runtime_error (Printf.sprintf "cannot write file '%s': %s" path message)
+
+let emit_output text net =
+  {
+    net with
+    output = text :: net.output;
+    output_committed = net.output_committed + 1;
   }
 
 let canonical_pair a b = if a < b then (a, b) else (b, a)
@@ -192,52 +348,74 @@ let checked_mul a b =
     Ravel_error.runtime_error "natural overflow in multiplication";
   a * b
 
-let install_nat_rules rules =
-  install_value_rules rules "Nat" 0;
-  install_value_rules rules "String" 0;
-  install_value_rules rules "True" 0;
-  install_value_rules rules "False" 0;
+let new_bool value net =
+  new_agent (if value then "True" else "False") 0 net
+
+let finish_world_effect make_result result world_out net =
+  let result_agent, net = make_result net in
+  let world, net = new_agent "World" 0 net in
+  net |> connect (result_agent, 0) result |> connect (world, 0) world_out
+
+let start_world_wait wait_symbol payload result world_in world_out net =
+  let wait, net = new_agent ~payload wait_symbol 2 net in
+  net |> connect (wait, 0) world_in
+  |> connect (wait, 1) result
+  |> connect (wait, 2) world_out
+
+let install_arithmetic_rules rules =
   def_rule rules "Nat" "Succ" (fun nat _succ ifcNat ifcSucc net ->
       match (nat.payload, ifcNat, ifcSucc) with
       | PNat n, [], [ result ] ->
           let result_agent, net = new_nat (checked_add n 1) net in
           connect (result_agent, 0) result net
       | _ -> assert false);
-  def_rule rules "Nat" "Add" (fun nat _add ifcNat ifcAdd net ->
-      match (nat.payload, ifcNat, ifcAdd) with
-      | PNat n, [], [ rhs; result ] ->
-          if n = 0 then connect rhs result net
-          else
-            let pending, net =
-              new_agent ~payload:(PNat n) "$AddConst" 1 net
-            in
-            net |> connect (pending, 0) rhs |> connect (pending, 1) result
-      | _ -> assert false);
-  def_rule rules "Nat" "$AddConst" (fun nat pending ifcNat ifcPending net ->
-      match (nat.payload, pending.payload, ifcNat, ifcPending) with
-      | PNat n, PNat m, [], [ result ] ->
-          let result_agent, net = new_nat (checked_add m n) net in
+  let install_binary_nat symbol pending_symbol ~on_zero compute =
+    def_rule rules "Nat" symbol (fun nat _op ifcNat ifcOp net ->
+        match (nat.payload, ifcNat, ifcOp) with
+        | PNat n, [], [ rhs; result ] ->
+            if n = 0 then on_zero rhs result net
+            else
+              let pending, net =
+                new_agent ~payload:(PNat n) pending_symbol 1 net
+              in
+              net |> connect (pending, 0) rhs |> connect (pending, 1) result
+        | _ -> assert false);
+    def_rule rules "Nat" pending_symbol
+      (fun nat pending ifcNat ifcPending net ->
+        match (nat.payload, pending.payload, ifcNat, ifcPending) with
+        | PNat second, PNat first, [], [ result ] ->
+            let result_agent, net = new_nat (compute first second) net in
+            connect (result_agent, 0) result net
+        | _ -> assert false)
+  in
+  let zero_short_circuit rhs result net =
+    let zero, net = new_nat 0 net in
+    let net = connect (zero, 0) result net in
+    erase_port rhs net
+  in
+  let passthrough_zero rhs result net = connect rhs result net in
+  install_binary_nat "Add" "$AddConst" ~on_zero:passthrough_zero checked_add;
+  install_binary_nat "Mul" "$MulConst" ~on_zero:zero_short_circuit
+    (fun first second -> checked_mul first second);
+  install_binary_nat "Sub" "$SubConst" ~on_zero:zero_short_circuit
+    (fun first second -> if first > second then first - second else 0);
+  install_binary_nat "Div" "$DivConst" ~on_zero:zero_short_circuit
+    (fun first second -> if second = 0 then 0 else first / second);
+  install_binary_nat "Mod" "$ModConst" ~on_zero:zero_short_circuit
+    (fun first second -> if second = 0 then 0 else first mod second);
+  def_rule rules "Nat" "SumTo" (fun nat _op ifcNat ifcOp net ->
+      match (nat.payload, ifcNat, ifcOp) with
+      | PNat n, [], [ result ] ->
+          let sum =
+            if n mod 2 = 0 then checked_mul (n / 2) (checked_add n 1)
+            else checked_mul n ((n + 1) / 2)
+          in
+          let result_agent, net = new_nat sum net in
           connect (result_agent, 0) result net
-      | _ -> assert false);
-  def_rule rules "Nat" "Mul" (fun nat _mul ifcNat ifcMul net ->
-      match (nat.payload, ifcNat, ifcMul) with
-      | PNat n, [], [ rhs; result ] ->
-          if n = 0 then
-            let zero, net = new_nat 0 net in
-            connect (zero, 0) result net |> fun net -> erase_port rhs net
-          else
-            let pending, net =
-              new_agent ~payload:(PNat n) "$MulConst" 1 net
-            in
-            net |> connect (pending, 0) rhs |> connect (pending, 1) result
-      | _ -> assert false);
-  def_rule rules "Nat" "$MulConst" (fun nat pending ifcNat ifcPending net ->
-      match (nat.payload, pending.payload, ifcNat, ifcPending) with
-      | PNat n, PNat m, [], [ result ] ->
-          let result_agent, net = new_nat (checked_mul m n) net in
-          connect (result_agent, 0) result net
-      | _ -> assert false);
-  let install_comparison symbol predicate =
+      | _ -> assert false)
+
+let install_comparison_rules rules =
+  let install_nat symbol predicate =
     def_rule rules "Nat" symbol (fun nat _op ifcNat ifcOp net ->
         match (nat.payload, ifcNat, ifcOp) with
         | PNat n, [], [ rhs; result ] ->
@@ -249,26 +427,49 @@ let install_nat_rules rules =
     def_rule rules "Nat" ("$" ^ symbol ^ "Const")
       (fun nat pending ifcNat ifcPending net ->
         match (nat.payload, pending.payload, ifcNat, ifcPending) with
-        | PNat m, PNat n, [], [ result ] ->
-            let bool_name = if predicate n m then "True" else "False" in
-            let bool, net = new_agent bool_name 0 net in
+        | PNat second, PNat first, [], [ result ] ->
+            let bool, net = new_bool (predicate first second) net in
             connect (bool, 0) result net
         | _ -> assert false)
   in
-  install_comparison "Eq" ( = );
-  install_comparison "Lt" ( < );
+  let install_string symbol predicate =
+    def_rule rules "String" symbol (fun string _op ifcString ifcOp net ->
+        match (string.payload, ifcString, ifcOp) with
+        | PString first, [], [ rhs; result ] ->
+            let pending, net =
+              new_agent ~payload:(PString first) ("$" ^ symbol ^ "Const") 1 net
+            in
+            net |> connect (pending, 0) rhs |> connect (pending, 1) result
+        | _ -> assert false);
+    def_rule rules "String" ("$" ^ symbol ^ "Const")
+      (fun string pending ifcString ifcPending net ->
+        match (string.payload, pending.payload, ifcString, ifcPending) with
+        | PString second, PString first, [], [ result ] ->
+            let bool, net = new_bool (predicate first second) net in
+            connect (bool, 0) result net
+        | _ -> assert false)
+  in
+  let comparisons =
+    [
+      ("Eq", ( = ));
+      ("Neq", ( <> ));
+      ("Lt", ( < ));
+      ("Leq", ( <= ));
+      ("Gt", ( > ));
+      ("Geq", ( >= ));
+    ]
+  in
+  List.iter (fun (symbol, predicate) -> install_nat symbol predicate) comparisons;
+  List.iter
+    (fun (symbol, predicate) -> install_string symbol predicate)
+    comparisons
+
+let install_string_rules rules =
   def_rule rules "Nat" "ShowNat" (fun nat _show ifcNat ifcShow net ->
       match (nat.payload, ifcNat, ifcShow) with
       | PNat n, [], [ result ] ->
           let string, net = new_string (string_of_int n) net in
           connect (string, 0) result net
-      | _ -> assert false);
-  def_rule rules "String" "Print" (fun string _print ifcString ifcPrint net ->
-      match (string.payload, ifcString, ifcPrint) with
-      | PString text, [], [ result ] ->
-          let zero, net = new_nat 0 net in
-          let net = connect (zero, 0) result net in
-          { net with output = text :: net.output }
       | _ -> assert false);
   def_rule rules "String" "Concat" (fun string _concat ifcString ifcConcat net ->
       match (string.payload, ifcString, ifcConcat) with
@@ -284,9 +485,149 @@ let install_nat_rules rules =
       | PString suffix, PString prefix, [], [ result ] ->
           let string, net = new_string (prefix ^ suffix) net in
           connect (string, 0) result net
+      | _ -> assert false);
+  def_rule rules "String" "StrLength"
+    (fun string _op ifcString ifcOp net ->
+      match (string.payload, ifcString, ifcOp) with
+      | PString text, [], [ result ] ->
+          let n, net = new_nat (String.length text) net in
+          connect (n, 0) result net
+      | _ -> assert false);
+  def_rule rules "String" "StrSlice"
+    (fun string _op ifcString ifcOp net ->
+      match (string.payload, ifcString, ifcOp) with
+      | PString text, [], [ start; stop; result ] ->
+          let pending, net =
+            new_agent ~payload:(PString text) "$StrSliceStart" 2 net
+          in
+          net |> connect (pending, 0) start |> connect (pending, 1) stop
+          |> connect (pending, 2) result
+      | _ -> assert false);
+  def_rule rules "Nat" "$StrSliceStart"
+    (fun nat pending ifcNat ifcPending net ->
+      match (nat.payload, pending.payload, ifcNat, ifcPending) with
+      | PNat start, PString text, [], [ stop; result ] ->
+          let pending, net =
+            new_agent ~payload:(PStringInt (text, start)) "$StrSliceStop" 1 net
+          in
+          net |> connect (pending, 0) stop |> connect (pending, 1) result
+      | _ -> assert false);
+  def_rule rules "Nat" "$StrSliceStop"
+    (fun nat pending ifcNat ifcPending net ->
+      match (nat.payload, pending.payload, ifcNat, ifcPending) with
+      | PNat stop, PStringInt (text, start), [], [ result ] ->
+          let length = String.length text in
+          let start = max 0 (min start length) in
+          let stop = max 0 (min stop length) in
+          let sliced =
+            if stop <= start then "" else String.sub text start (stop - start)
+          in
+          let string, net = new_string sliced net in
+          connect (string, 0) result net
       | _ -> assert false)
 
-let install_builtin_rules rules = install_nat_rules rules
+let install_io_rules rules =
+  def_rule rules "String" "Print" (fun string _print ifcString ifcPrint net ->
+      match (string.payload, ifcString, ifcPrint) with
+      | PString text, [], [ result; world_in; world_out ] ->
+          start_world_wait "$PrintWait" (PString text) result world_in world_out
+            net
+      | _ -> assert false);
+  def_rule rules "World" "$PrintWait"
+    (fun _world wait ifcWorld ifcWait net ->
+      match (wait.payload, ifcWorld, ifcWait) with
+      | PString text, [], [ result; world_out ] ->
+          let net = emit_output text net in
+          finish_world_effect (new_nat 0) result world_out net
+      | _ -> assert false);
+  let install_nullary_read op_symbol wait_symbol read_text =
+    def_rule rules "$nullary" op_symbol
+      (fun _trigger _op ifcTrigger ifcOp net ->
+        match (ifcTrigger, ifcOp) with
+        | [], [ result; world_in; world_out ] ->
+            start_world_wait wait_symbol PNone result world_in world_out net
+        | _ -> assert false);
+    def_rule rules "World" wait_symbol
+      (fun _world _pending ifcWorld ifcPending net ->
+        match (ifcWorld, ifcPending) with
+        | [], [ result; world_out ] ->
+            finish_world_effect (new_string (read_text ())) result world_out net
+        | _ -> assert false)
+  in
+  install_nullary_read "ReadLine" "$ReadLineWait" read_line_text;
+  install_nullary_read "ReadStdin" "$ReadStdinWait" read_stdin_text;
+  def_rule rules "$nullary" "Argc" (fun _trigger _op ifcTrigger ifcOp net ->
+      match (ifcTrigger, ifcOp) with
+      | [], [ result ] ->
+          let n, net = new_nat (List.length !program_arguments) net in
+          connect (n, 0) result net
+      | _ -> assert false);
+  def_rule rules "String" "ReadFile"
+    (fun string _op ifcString ifcOp net ->
+      match (string.payload, ifcString, ifcOp) with
+      | PString path, [], [ result; world_in; world_out ] ->
+          start_world_wait "$ReadFileWait" (PString path) result world_in
+            world_out net
+      | _ -> assert false);
+  def_rule rules "World" "$ReadFileWait"
+    (fun _world pending ifcWorld ifcPending net ->
+      match (pending.payload, ifcWorld, ifcPending) with
+      | PString path, [], [ result; world_out ] ->
+          let text = read_file_text path in
+          finish_world_effect (new_string text) result world_out net
+      | _ -> assert false);
+  def_rule rules "String" "WriteFile"
+    (fun string _op ifcString ifcOp net ->
+      match (string.payload, ifcString, ifcOp) with
+      | PString path, [], [ content; result; world_in; world_out ] ->
+          let pending, net =
+            new_agent ~payload:(PString path) "$WriteFileWait" 3 net
+          in
+          net
+          |> connect (pending, 0) world_in
+          |> connect (pending, 1) content
+          |> connect (pending, 2) result
+          |> connect (pending, 3) world_out
+      | _ -> assert false);
+  def_rule rules "World" "$WriteFileWait"
+    (fun _world pending ifcWorld ifcPending net ->
+      match (ifcWorld, ifcPending) with
+      | [], [ content; result; world_out ] ->
+          let pending, net =
+            new_agent ~payload:pending.payload "$WriteFileConst" 2 net
+          in
+          net
+          |> connect (pending, 0) content
+          |> connect (pending, 1) result
+          |> connect (pending, 2) world_out
+      | _ -> assert false);
+  def_rule rules "String" "$WriteFileConst"
+    (fun string pending ifcString ifcPending net ->
+      match (string.payload, pending.payload, ifcString, ifcPending) with
+      | PString content, PString path, [], [ result; world_out ] ->
+          write_file_text path content;
+          finish_world_effect (new_nat 0) result world_out net
+      | _ -> assert false);
+  def_rule rules "Nat" "Argv" (fun nat _op ifcNat ifcOp net ->
+      match (nat.payload, ifcNat, ifcOp) with
+      | PNat index, [], [ result ] ->
+          let args = !program_arguments in
+          let text =
+            if index >= 0 && index < List.length args then List.nth args index
+            else ""
+          in
+          let string, net = new_string text net in
+          connect (string, 0) result net
+      | _ -> assert false)
+
+let install_builtin_rules rules =
+  List.iter
+    (fun name -> install_value_rules rules name 0)
+    [ "Nat"; "String"; "True"; "False"; "World" ];
+  install_arithmetic_rules rules;
+  install_comparison_rules rules;
+  install_string_rules rules;
+  install_io_rules rules
 
 let base_rulebook () =
   let rules = create_rulebook () in
@@ -370,97 +711,231 @@ let dynamic_rule rules a b =
       if label1 = label2 then Some annihilate_dups
       else Some (commute_dups label1 label2)
 
+let display_symbol name =
+  if String.length name >= 10 && String.sub name 0 10 = "$function:" then
+    "<function>"
+  else if String.length name >= 9 && String.sub name 0 9 = "$closure:" then
+    "<function>"
+  else if String.length name >= 6 && String.sub name 0 6 = "$prim:" then
+    "<function>"
+  else if String.length name >= 5 && String.sub name 0 5 = "$apply" then
+    "<function>"
+  else if String.length name > 0 && name.[0] = '$' then "<internal>"
+  else name
+
+type strategy = First | Random
+
 let find_all_active_pairs net = PairSet.elements net.active
 
 let pick_first pairs = List.hd pairs
 let pick_random pairs = List.nth pairs (Random.int (List.length pairs))
 
-let step ~rules ~pick net =
-  (* Only pairs with a matching rule are reducible. Well-typed programs reach
-     a normal form with none left; pairs left over from an unchecked program
-     (for example a malformed primitive interaction) are treated as inert
-     stuck subterms so they cannot block readback of the rest of the net. *)
-  let candidates =
-    find_all_active_pairs net
-    |> List.filter_map (fun (a1, b1) ->
-           let a = IntMap.find a1 net.agents in
-           let b = IntMap.find b1 net.agents in
-           match dynamic_rule rules a b with
-           | None -> None
-           | Some rule -> Some (a1, b1, a, b, rule))
-  in
-  match candidates with
-  | [] -> None
-  | _ ->
-      let a1, b1, a, b, rule = pick candidates in
-      let ifc1 =
-        List.init a.arity (fun i -> PortMap.find (a1, i + 1) net.wires)
-      in
-      let ifc2 =
-        List.init b.arity (fun i -> PortMap.find (b1, i + 1) net.wires)
-      in
-      let net = remove_agent a1 net in
-      let net = remove_agent b1 net in
-      let fired =
-        (string_of_agent_identity a.symbol, string_of_agent_identity b.symbol)
-      in
-      Some (rule a b ifc1 ifc2 net, fired)
+let usable_rule rules a b = dynamic_rule rules a b
 
-let run ?max_steps ~rules ~pick net =
+(* Deterministic scheduling takes the least active pair. Pairs with no rule
+   are permanently stuck for a fixed rulebook, so they are dropped from the
+   active set as they are encountered. This keeps each successful step
+   O(log W) instead of scanning all W active pairs. *)
+let choose_deterministic ~rules net =
+  let rec loop net =
+    match PairSet.min_elt_opt net.active with
+    | None -> (net, None)
+    | Some ((a1, b1) as pair) ->
+        let a = IntMap.find a1 net.agents in
+        let b = IntMap.find b1 net.agents in
+        (match usable_rule rules a b with
+        | None -> loop { net with active = PairSet.remove pair net.active }
+        | Some rule -> (net, Some (a1, b1, a, b, rule)))
+  in
+  loop net
+
+let rec choose_random ~rules net =
+  let size = PairSet.cardinal net.active in
+  if size = 0 then (net, None)
+  else
+    let pair = PairSet.kth (Random.int size) net.active in
+    let a1, b1 = pair in
+    let a = IntMap.find a1 net.agents in
+    let b = IntMap.find b1 net.agents in
+    match usable_rule rules a b with
+    | Some rule -> (net, Some (a1, b1, a, b, rule))
+    | None ->
+        (* Inert pairs are permanent for a fixed rulebook; drop them lazily
+           just like the deterministic scheduler. *)
+        choose_random ~rules
+          { net with active = PairSet.remove pair net.active }
+
+let choose_step ~rules ~strategy net =
+  match strategy with
+  | First -> choose_deterministic ~rules net
+  | Random -> choose_random ~rules net
+
+let fire_choice net (a1, b1, a, b, rule) =
+  let lookup aid slot =
+    match PortMap.find_opt (aid, slot) net.wires with
+    | Some p -> p
+    | None ->
+        failwith
+          (Printf.sprintf "fire_choice: missing interface port (%d,%d) for %s arity %d (pair %d,%d)"
+             aid slot (display_symbol (string_of_agent_identity (if aid = a1 then a.symbol else b.symbol)))
+             (if aid = a1 then a.arity else b.arity) a1 b1)
+  in
+  let ifc1 = List.init a.arity (fun i -> lookup a1 (i + 1)) in
+  let ifc2 = List.init b.arity (fun i -> lookup b1 (i + 1)) in
+  let net = remove_agent a1 net in
+  let net = remove_agent b1 net in
+  let fired =
+    (display_symbol (string_of_agent_identity a.symbol),
+     display_symbol (string_of_agent_identity b.symbol))
+  in
+  (rule a b ifc1 ifc2 net, fired)
+
+let step ~rules ~strategy net =
+  let net, choice = choose_step ~rules ~strategy net in
+  match choice with
+  | None -> None
+  | Some choice ->
+      let net, fired = fire_choice net choice in
+      Some (net, fired)
+
+let take_front count items =
+  let rec loop remaining acc = function
+    | _ when remaining = 0 -> List.rev acc
+    | [] -> List.rev acc
+    | item :: rest -> loop (remaining - 1) (item :: acc) rest
+  in
+  loop count [] items
+
+let run ?max_steps ?on_output ~rules ~strategy net =
   let steps = ref 0 in
+  let emitted = ref net.output_committed in
+  let notify_output net' =
+    match on_output with
+    | None -> ()
+    | Some callback ->
+        let diff = net'.output_committed - !emitted in
+        if diff > 0 then
+          List.iter callback (List.rev (take_front diff net'.output));
+        emitted := net'.output_committed
+  in
   let rec loop net log =
-    match step ~rules ~pick net with
+    let net, choice = choose_step ~rules ~strategy net in
+    match choice with
     | None -> (net, List.rev log)
-    | Some (net', fired) ->
-        incr steps;
-        (match max_steps with
+    | Some choice -> (
+        match max_steps with
         | Some limit when !steps >= limit ->
             Ravel_error.runtime_error
               (Printf.sprintf
                  "step limit exceeded: reduction needs more than %d interaction(s)"
                  limit)
-        | _ -> loop net' (fired :: log))
+        | _ ->
+            let net', fired = fire_choice net choice in
+            incr steps;
+            notify_output net';
+            loop net' (fired :: log))
   in
   loop net []
 
 let show_log log =
   log
-  |> List.map (fun (s1, s2) -> Printf.sprintf "%s><%s" s1 s2)
+  |> List.map (fun (left, right) -> left ^ "><" ^ right)
   |> String.concat ", "
 
 let build_num n net =
   if n < 0 then invalid_arg "build_num expects a natural number"
   else new_nat n net
 
-let rec readback_value net (aid, slot) =
-  if slot <> 0 then failwith "readback expects a principal port";
-  let a = IntMap.find aid net.agents in
-  match (a.symbol, a.payload) with
-  | Named "Nat", PNat n -> VNat n
-  | Named "String", PString text -> VString text
-  | _ ->
-      let fields =
-        List.init a.arity (fun i ->
-            readback_value net (PortMap.find (aid, i + 1) net.wires))
-      in
-      VConstr (string_of_agent_identity a.symbol, fields)
+let readback_value net port =
+  let tasks = ref [ `Read port ] in
+  let values = ref [] in
+  let push_reads aid arity =
+    for index = arity - 1 downto 0 do
+      let field_port = PortMap.find (aid, index + 1) net.wires in
+      tasks := `Read field_port :: !tasks
+    done
+  in
+  let take_values count =
+    let rec loop remaining acc =
+      if remaining = 0 then acc
+      else
+        match !values with
+        | value :: rest ->
+            values := rest;
+            loop (remaining - 1) (value :: acc)
+        | [] -> failwith "readback: malformed constructor"
+    in
+    loop count []
+  in
+  while !tasks <> [] do
+    match !tasks with
+    | [] -> ()
+    | task :: rest -> (
+        tasks := rest;
+        match task with
+        | `Read (aid, slot) ->
+            if slot <> 0 then failwith "readback expects a principal port";
+            let a = IntMap.find aid net.agents in
+            (match (a.symbol, a.payload) with
+            | Named "Nat", PNat n -> values := VNat n :: !values
+            | Named "String", PString text -> values := VString text :: !values
+            | _ ->
+                let name =
+                  display_symbol (string_of_agent_identity a.symbol)
+                in
+                tasks := `Build (name, a.arity) :: !tasks;
+                push_reads aid a.arity)
+        | `Build (name, arity) ->
+            let fields = take_values arity in
+            values := VConstr (name, fields) :: !values)
+  done;
+  match !values with
+  | [ value ] -> value
+  | _ -> failwith "readback: malformed value net"
 
-let rec int_of_value_opt = function
+let int_of_value_opt = function
   | VNat n -> Some n
   | VString _ -> None
   | VConstr ("Z", []) -> Some 0
-  | VConstr ("S", [ value ]) ->
-      Option.map (fun n -> n + 1) (int_of_value_opt value)
+  | (VConstr ("S", _) as value) ->
+      (* Tail recursion keeps deep legacy unary naturals stack-safe. *)
+      let rec loop acc = function
+        | VConstr ("S", [ inner ]) -> loop (acc + 1) inner
+        | VConstr ("Z", []) -> Some acc
+        | _ -> None
+      in
+      loop 0 value
   | VConstr _ -> None
 
-let rec value_to_string value =
-  match value with
-  | VNat n -> string_of_int n
-  | VString text -> text
-  | VConstr (name, []) -> name
-  | VConstr (name, fields) ->
-      Printf.sprintf "%s(%s)" name
-        (fields |> List.map value_to_string |> String.concat ", ")
+let value_to_string value =
+  let buffer = Buffer.create 64 in
+  let tasks = ref [ `Val value ] in
+  let push_field_tasks fields =
+    let rec build = function
+      | [] -> [ `Text ")" ]
+      | [ field ] -> [ `Val field; `Text ")" ]
+      | field :: rest -> `Val field :: `Text ", " :: build rest
+    in
+    tasks := build fields @ !tasks
+  in
+  while !tasks <> [] do
+    match !tasks with
+    | [] -> ()
+    | task :: rest -> (
+        tasks := rest;
+        match task with
+        | `Text text -> Buffer.add_string buffer text
+        | `Val v -> (
+            match v with
+            | VNat n -> Buffer.add_string buffer (string_of_int n)
+            | VString text -> Buffer.add_string buffer text
+            | VConstr (name, []) -> Buffer.add_string buffer name
+            | VConstr (name, fields) ->
+                Buffer.add_string buffer name;
+                Buffer.add_char buffer '(';
+                push_field_tasks fields))
+  done;
+  Buffer.contents buffer
 
 let readback net port =
   match int_of_value_opt (readback_value net port) with
@@ -484,7 +959,9 @@ let string_of_agent_identity_and_payload a =
   match (a.symbol, a.payload) with
   | Named "Nat", PNat n -> Printf.sprintf "Nat[%d]" n
   | Named "String", PString s -> Printf.sprintf "String[%S]" s
-  | symbol, _ -> string_of_agent_identity symbol
+  | symbol, PStringInt (s, n) ->
+      Printf.sprintf "%s[%S,%d]" (display_symbol (string_of_agent_identity symbol)) s n
+  | symbol, _ -> display_symbol (string_of_agent_identity symbol)
 
 let dump_net net =
   let agents =

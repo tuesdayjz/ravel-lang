@@ -45,6 +45,10 @@ let build_constructor_table ~allow_undeclared_constructors
         | None ->
             type_error "unknown type parameter '%s' in data type '%s'" name
               def_name)
+    | Ast.TyArrow (args, result) ->
+        TArrow
+          ( List.map (convert_type def_name params_map) args,
+            convert_type def_name params_map result )
     | Ast.TyName ("Nat", []) -> TNat
     | Ast.TyName ("String", []) -> TString
     | Ast.TyName ("Bool", []) -> TAdt ("Bool", [])
@@ -184,7 +188,10 @@ let rec infer_expr ctors (env : env) (expr : Ast.expr) : ty =
   | Ast.Var name -> (
       match StringMap.find_opt name env with
       | Some scheme -> instantiate scheme
-      | None -> type_error "undefined variable '%s'" name)
+      | None -> (
+          match Primitives.of_name name with
+          | Some prim -> instantiate (Primitives.scheme prim)
+          | None -> type_error "undefined variable '%s'" name))
   | Ast.Succ inner ->
       let t = infer_expr ctors env inner in
       (try unify t TNat with Type_error msg -> type_error "in succ(...): %s" msg);
@@ -241,20 +248,45 @@ and infer_primitive ctors env name args =
     | Some prim -> prim
     | None -> type_error "unknown primitive '%s'" name
   in
-  let expected_args = Primitives.arg_types prim in
-  let expected_count = List.length expected_args in
+  let expected_count = Primitives.arity prim in
   let actual_count = List.length args in
   if expected_count <> actual_count then
     type_error "'%s' expects exactly %d argument(s), got %d" name
       expected_count actual_count;
-  List.iteri
-    (fun index (arg, expected_ty) ->
-      let actual_ty = infer_expr ctors env arg in
-      try unify actual_ty expected_ty
-      with Type_error msg ->
-        type_error "'%s' %s argument: %s" name (ordinal (index + 1)) msg)
-    (List.combine args expected_args);
-  Primitives.result_type prim
+  if Primitives.is_overloaded_comparison prim then (
+    let lhs_i, rhs_i =
+      match args with
+      | [ lhs; rhs ] -> (lhs, rhs)
+      | _ -> assert false
+    in
+    let lhs_ty = infer_expr ctors env lhs_i in
+    let rhs_ty = infer_expr ctors env rhs_i in
+    (try unify lhs_ty rhs_ty
+     with Type_error msg ->
+       type_error "'%s' arguments: %s" name msg);
+    (match prune lhs_ty with
+    | TNat | TString | TDyn -> ()
+    | TVar _ ->
+        (* Unconstrained comparisons default to Nat, matching the historic
+           monomorphic signature while still accepting Strings. *)
+        (try unify lhs_ty TNat with Type_error msg -> type_error "'%s': %s" name msg)
+    | TAdt (ty_name, _) ->
+        type_error
+          "'%s' expects Nat or String arguments, got %s" name ty_name
+    | _ ->
+        type_error "'%s' expects Nat or String arguments, got %s" name
+          (Types.to_string lhs_ty));
+    Primitives.result_type prim)
+  else
+    let expected_args = Primitives.arg_types prim in
+    List.iteri
+      (fun index (arg, expected_ty) ->
+        let actual_ty = infer_expr ctors env arg in
+        try unify actual_ty expected_ty
+        with Type_error msg ->
+          type_error "'%s' %s argument: %s" name (ordinal (index + 1)) msg)
+      (List.combine args expected_args);
+    Primitives.result_type prim
 
 (* ---- Top-level mutually-recursive function groups ------------------------ *)
 
@@ -279,8 +311,8 @@ let build_groups (definitions : Ast.definition list) : group_entry list =
         (fun (d : Ast.definition) ->
           if List.length d.patterns <> arity then
             type_error_at d.Ast.pos
-              "function '%s' is defined with inconsistent arities (%d vs %d)" name
-              arity (List.length d.patterns))
+              "%s is defined with inconsistent arities (%d vs %d)"
+              (Compiler.function_subject name) arity (List.length d.patterns))
         clauses;
       {
         fn_name = name;
@@ -298,7 +330,8 @@ let check_clause ctors env0 (group : group_entry) (clause : Ast.definition) =
           let pt, _ = List.nth pattern_infos i in
           try unify pt declared
           with Type_error msg ->
-            type_error "function '%s', argument %d: %s" group.fn_name (i + 1) msg)
+            type_error "%s, argument %d: %s" (Compiler.function_subject group.fn_name)
+              (i + 1) msg)
         param_tys;
       let bound_in_clause = ref StringSet.empty in
       let env =
@@ -307,8 +340,8 @@ let check_clause ctors env0 (group : group_entry) (clause : Ast.definition) =
             List.fold_left
               (fun env (name, ty) ->
                 if StringSet.mem name !bound_in_clause then
-                  type_error "in function '%s': parameter '%s' is bound more than once"
-                    group.fn_name name
+                  type_error "in %s: parameter '%s' is bound more than once"
+                    (Compiler.function_subject group.fn_name) name
                 else (
                   bound_in_clause := StringSet.add name !bound_in_clause;
                   bind_mono name ty env))
@@ -317,7 +350,8 @@ let check_clause ctors env0 (group : group_entry) (clause : Ast.definition) =
       in
       let body_ty = infer_expr ctors env clause.body in
       (try unify body_ty ret_ty
-       with Type_error msg -> type_error "function '%s': %s" group.fn_name msg)
+       with Type_error msg ->
+         type_error "%s: %s" (Compiler.function_subject group.fn_name) msg)
   | _ -> assert false
 
 (* ---- Call-graph SCCs (dependency-ordered generalization) --------------- *)

@@ -1,6 +1,7 @@
 type type_expr =
   | TyName of string * type_expr list
   | TyVar of string
+  | TyArrow of type_expr list * type_expr
 
 type constructor_decl = {
   ctor_name : string;
@@ -115,6 +116,10 @@ and pattern_to_string = function
 
 let rec type_expr_to_string = function
   | TyVar name -> name
+  | TyArrow (args, result) ->
+      Printf.sprintf "(%s) -> %s"
+        (args |> List.map type_expr_to_string |> String.concat ", ")
+        (type_expr_to_string result)
   | TyName (name, []) -> name
   | TyName (name, args) ->
       Printf.sprintf "%s %s" name

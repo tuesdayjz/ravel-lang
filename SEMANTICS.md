@@ -20,9 +20,13 @@ by **wires**:
   result port of the translated program and is used for readback.
 
 The implementation stores agents in an `IntMap` and wires in a `PortMap`. A
-`PairSet` stores exactly the current active pairs and is updated by
-`Interaction_net.connect` and `Interaction_net.remove_agent`, so reduction
-does not scan all agents to find the next interaction.
+persistent order-statistic treap (`PairSet`) stores the current active pairs
+and is updated by `Interaction_net.connect` and `Interaction_net.remove_agent`,
+so reduction neither scans all agents nor all active pairs to find the next
+interaction. `first` selects the least active pair in `O(log W)`, and
+`random` selects a uniformly ranked pair in `O(log W)`; pairs whose symbols
+have no rule are permanently inert for a fixed rulebook and are dropped from
+the set lazily as the scheduler encounters them.
 
 ### Symbols and payloads
 
@@ -35,8 +39,13 @@ does not scan all agents to find the next interaction.
 | Closures | `$closure:<id>` (arity = captured values) | none |
 | Application | `$apply:<n>` (arity `n + 1`) | none |
 | Pattern switches | `$match...` (arity = inputs + result) | none |
-| Primitives | `Succ`, `Add`, `Mul`, `Eq`, `Lt`, `Print`, `Concat`, `ShowNat` | none |
-| Primitive continuations | `$AddConst`, `$MulConst`, `$EqConst`, `$LtConst`, `$ConcatConst` (arity 1) | first operand payload |
+| Primitive values | `$prim:<name>` (arity 0) | none |
+| Arithmetic primitives | `Succ`, `Add`, `Mul`, `Sub`, `Div`, `Mod`, `SumTo` | none |
+| Comparison primitives | `Eq`, `Neq`, `Lt`, `Leq`, `Gt`, `Geq` | none |
+| String primitives | `Concat`, `ShowNat`, `StrLength`, `StrSlice` | none |
+| I/O primitives | `Print`, `ReadLine`, `ReadStdin`, `ReadFile`, `WriteFile`, `Argc`, `Argv` | none |
+| Primitive continuations | `$AddConst`, `$MulConst`, `$SubConst`, `$DivConst`, `$ModConst`, `$EqConst`, `$NeqConst`, `$LtConst`, `$LeqConst`, `$GtConst`, `$GeqConst`, `$ConcatConst`, `$StrSliceStart`, `$StrSliceStop` | first operand payload |
+| Effect sequencing | `World` (arity 0), `$PrintWait`, `$ReadLineWait`, `$ReadStdinWait`, `$ReadFileWait`, `$WriteFileWait`, `$WriteFileConst` | pending text/path where needed |
 | Sharing | `Dup[label]` (arity 2), `Era` (arity 0) | label on `Dup` |
 
 Constructor and closure agents also have **structural value rules** for `Dup`
@@ -87,24 +96,54 @@ port `k` (where `k` is the primitive's arity).
   - if `n = 0`, produces `Nat(0)` and erases the second operand;
   - otherwise creates `$MulConst` carrying `n` and forces the second operand.
 - `Nat(m) >< $MulConst(n)` produces `Nat(n * m)`.
-- `Nat(n) >< Eq` / `Nat(n) >< Lt` create a pending comparison carrying `n`;
-  when the second operand arrives, they produce `True` or `False`. For `Lt`,
-  the result is `n < m` for the first operand `n` and second operand `m`.
-- `Nat(n) >< ShowNat` produces `String(string_of_int n)`.
+- `Nat(n) >< Sub`, `Div`, and `Mod` use the same pending-continuation protocol
+  as `Add`/`Mul`. `Sub` saturates at zero, and `Div`/`Mod` by zero return `0`.
+- `Nat(n) >< Eq` / `Neq` / `Lt` / `Leq` / `Gt` / `Geq` create a pending
+  comparison carrying `n`; when the second operand arrives, they produce
+  `True` or `False`. `String(s) ><` any of these comparisons uses the same
+  protocol with lexicographic string ordering.
+- `Nat(n) >< ShowNat` produces `String(string_of_int n)` and
+  `Nat(n) >< SumTo` produces `Nat(n * (n + 1) / 2)` with overflow checks.
+- `String(text) >< StrLength` produces `Nat(length text)`.
+  `String(text) >< StrSlice` first collects the clamped `start` and `stop`
+  `Nat` operands through `$StrSliceStart`/`$StrSliceStop`, then produces the
+  substring.
 
 All arithmetic uses checked OCaml `int` operations; overflow raises a Ravel
 runtime error rather than wrapping or building an enormous unary net. The
 surface syntax `0` and `succ(e)` translates to these native `Nat` values,
 while `0` and `succ(p)` patterns dispatch directly on the numeric payload.
+Comparisons and string operations are similarly constant-size native
+interactions. Readback, value printing, and trace rendering walk values and
+logs iteratively, so deeply nested results cannot exhaust the OCaml stack.
 
 ### 2.3 Strings and output
 
 - `String(prefix) >< Concat` creates `$ConcatConst(prefix)` and forces the
   second operand.
 - `String(suffix) >< $ConcatConst(prefix)` produces `String(prefix ^ suffix)`.
-- `String(text) >< Print` appends `text` to the net's output buffer (in rule
-  firing order), produces `Nat(0)`, and therefore has result type
-  `String -> Nat`.
+
+Effectful primitives carry a linear `World` token. The compiler threads one
+fresh `World` through every expression, application, and pattern branch; each
+effect consumes the incoming token and produces a fresh outgoing one:
+
+- `String(text) >< Print` (arity 3: string principal port, result, world-in,
+  world-out) splits into `$PrintWait`. The wait cannot fire until the previous
+  `World` arrives; it then emits `text`, produces `Nat(0)` on the result port,
+  and returns a fresh `World`. Since the next effect waits on that token,
+  prints and file/read effects commit in program order rather than arbitrary
+  active-pair firing order, independent of `--strategy`.
+- `ReadLine`, `ReadStdin`, `ReadFile`, and `WriteFile` use the same
+  wait-with-world protocol (`$ReadLineWait`, `$ReadStdinWait`, `$ReadFileWait`,
+  `$WriteFileWait`, `$WriteFileConst`). `WriteFile` first receives its path
+  (from the string principal interaction), then waits for `World`, forces the
+  content string, writes the file, and produces `Nat(0)` plus a fresh `World`.
+- `Argc` and `Argv` read the program argument list supplied by the CLI; `Argv`
+  takes an index and returns the corresponding string (or `""` when out of
+  range).
+
+The `Print` primitive has result type `String -> Nat`; `String.print_line`
+appends a newline before printing.
 
 ### 2.4 Functions, closures, and pattern matching
 
@@ -115,11 +154,13 @@ while `0` and `succ(p)` patterns dispatch directly on the numeric payload.
 - `$closure:id >< $apply:n` supplies the closure's captured ports and argument
   ports to the closure body. The body is compiled again (re-netted) on every
   application.
-- Pattern decision trees use generated switch agents. A switch connected to a
-  constructor agent compares constructor symbols and either passes the fields
-  through or falls through to the next branch. A switch connected to a native
-  `Nat` dispatches on `n = 0` versus `n > 0`, producing `Nat(n - 1)` for the
-  `succ` branch.
+- Pattern decision trees use generated switch agents. A switch branches only
+  on the constructors relevant to its column and shares a single compiled
+  default branch across all unmatched constructor families, avoiding a linear
+  scan over every constructor. A switch connected to a constructor agent
+  compares constructor symbols and either passes the fields through or falls
+  through to the default. A switch connected to a native `Nat` dispatches on
+  `n = 0` versus `n > 0`, producing `Nat(n - 1)` for the `succ` branch.
 
 The compiler chooses between direct wiring, `Era`, and a binary tree of
 labeled `Dup` agents for each lexical binding based on its syntactic use
@@ -132,18 +173,26 @@ count. Explicit `dup` creates a `Dup` and explicit `drop` attaches `Era`.
    from `lib/*.rvl`. Qualify top-level names with `Foo.` and splice
    declarations into one program. Embedded modules resolve their own imports
    only against the embedded library.
-2. **Desugaring** (`src/desugar.ml`): `if`, `match`, and infix operators are
-   lowered into primitive applications and generated top-level `$match_*`
-   helper functions. Reusing top-level function compilation gives pattern
-   matching the same decision-tree, exhaustiveness, and type-checking path.
+2. **Desugaring** (`src/desugar.ml`): `if`, `match`, infix operators, and
+   direct `Math.and`/`Math.or` calls are lowered into primitive applications
+   and generated top-level `$match_*` helper functions. `Math.and(a, b)` and
+   `Math.or(a, b)` become matches over `a` whose branches evaluate `b` only on
+   the demanding truth value, so `Math.and(False, loop(0))` terminates;
+   first-class uses of the helpers remain strict. Reusing top-level function
+   compilation gives pattern matching the same decision-tree, exhaustiveness,
+   and type-checking path.
 3. **Static checking** (`src/type_checker.ml`): Hindley–Milner inference with
    core `Bool`/`True`/`False`, call-graph SCC generalization, parametric
-   constructor schemes, primitive signatures, and exhaustiveness checking.
+   constructor schemes (including function-typed fields), primitive signatures,
+   overloaded `Nat`/`String` comparisons, and exhaustiveness checking.
 4. **Closure conversion** (`src/compiler.ml`): lambdas become `Closure` AST
    nodes carrying an id, parameters, and captured variables.
 5. **Net construction**: each definition becomes a `$function` agent and a
    decision tree; the main expression is compiled to a net fragment attached to
-   `Root`.
+   `Root`. Lexical shadowing is resolved per binding occurrence, primitive
+   names can be shadowed by user definitions, and the linear `World` token is
+   threaded through every compiled fragment. Generated `$...` names are
+   sanitized in error messages, values, and traces.
 
 A value is read back by following wires from the `Root` observation port:
 `Nat` becomes `VNat`, `String` becomes `VString`, and other agents become
@@ -153,9 +202,11 @@ constructor trees `VConstr(name, fields)`.
 
 The reducer repeatedly finds the active pairs that have rules and chooses one:
 
-- **first** (default): the first pair in the ordered `PairSet` (`pick_first`);
-- **random**: a uniformly random reducible active pair (`pick_random`), with
-  the generator seeded by `--seed`.
+- **first** (default): the least pair in the ordered `PairSet`
+  (`min_elt_opt`), skipping inert pairs lazily;
+- **random**: a uniformly random reducible active pair selected by treap rank
+  (`kth`), with the generator seeded by `--seed`, again skipping inert pairs
+  lazily.
 
 One step removes both agents and applies the selected rule. There is no
 parallel scheduler yet; parallel reduction is tracked in `TODO.md`.
@@ -173,8 +224,10 @@ def loop(x) = loop(x)
 drop loop(0) in 1
 ```
 
-does not terminate; it only stops with `--max-steps`. The target call-by-need
-strategy is tracked separately in `TODO.md` (P3).
+does not terminate; it only stops with `--max-steps`. Direct
+`Math.and`/`Math.or` calls are the one short-circuiting exception, implemented
+by desugaring to a match rather than by call-by-need evaluation. The target
+call-by-need strategy is tracked separately in `TODO.md` (P3).
 
 ## 5. Confluence
 
@@ -182,13 +235,13 @@ Each unordered pair of symbols has at most one reduction rule (the rules for
 `Dup` are distinguished by label equality). Interaction nets with such rules
 are strongly confluent: any two one-step reductions from the same net can be
 joined, so every maximal reduction reaches the same normal form up to renaming
-of agents. Unchecked ill-typed nets excepted, reduction order therefore only
-affects the order in which independent work and `Print` side effects happen,
-not the returned value.
+of agents. Unchecked ill-typed nets excepted, reduction order therefore does
+not affect the returned value; effect ordering is separately fixed by the
+`World` token, so print order is also strategy-independent.
 
 The regression test `confluence_work_pool` in `test/test_eval.ml` reduces
 `test/cases/eval/work_pool.rvl` under the `first` strategy and under `random`
-with seeds 1 and 7. All three runs return `86` after `116` observed
+with seeds 1 and 7. All three runs return `86` after `117` observed
 interactions.
 
 ## 6. Known limitations (current implementation)
@@ -201,8 +254,9 @@ interactions.
   compiled graph does not exploit sharing across repeated closure bodies.
 - **Sequential reduction:** one active pair fires per step. The active-pair
   set makes a parallel scheduler possible but none is implemented yet.
-- **Output order:** `Print` chunks are collected in firing order, not
-  necessarily source order when independent prints are reducible concurrently.
+- **Short-circuit special case:** only direct qualified calls to `Math.and` and
+  `Math.or` short-circuit; passing them as first-class values evaluates both
+  arguments strictly like any other function call.
 - **Unchecked programs:** with `--no-type-check` or
   `--allow-undeclared-constructors`, malformed primitive interactions can
   produce ruleless active pairs; they are left inert, and readback may fail if

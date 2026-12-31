@@ -24,9 +24,16 @@ type kind =
   | TPipe
   | TArrow
   | TPlus
+  | TMinus
   | TStar
+  | TSlash
+  | TPercent
   | TEqEq
+  | TNeq
   | TLt
+  | TLe
+  | TGt
+  | TGe
   | TDot
   | TEOF
 

@@ -14,7 +14,7 @@ centralized in `src/primitives.ml`.
 | `TNat` | Built-in natural numbers, stored as checked machine integers at runtime |
 | `TString` | Built-in strings |
 | `TAdt (name, args)` | Nominal algebraic data type with type arguments, e.g. `List.List Nat` or `Map.Tree a`; core `Bool` is `TAdt ("Bool", [])` |
-| `TArrow (arg_types, result)` | Multi-argument function; Ravel supplies all arguments at once |
+| `TArrow (arg_types, result)` | Multi-argument function value or function-typed data field; Ravel supplies all arguments at once |
 | `TVar` | Mutable unification variable |
 | `TDyn` | Unchecked escape hatch for undeclared constructors (`--allow-undeclared-constructors`) |
 
@@ -34,6 +34,8 @@ declaration with explicit field types such as
 ```ravel
 data Pair a b = Pair(a, b)
 data List a = Nil | Cons(a, List a)
+data Box = Box((Nat) -> Nat)
+data Binary = Binary((Nat, Nat) -> Nat)
 ```
 
 the type parameters become fresh variables per constructor and are quantified
@@ -73,16 +75,37 @@ type variable. It is intentionally unsound and only an escape hatch.
 
 | Primitive | Type |
 | --- | --- |
-| `add`, `mul` | `(Nat, Nat) -> Nat` |
-| `eq`, `lt` | `(Nat, Nat) -> Bool` |
+| `add`, `mul`, `sub`, `div`, `mod` | `(Nat, Nat) -> Nat` |
+| `sum_to` | `(Nat) -> Nat` |
+| `eq`, `neq`, `lt`, `leq`, `gt`, `geq` | `(a, a) -> Bool` at direct call sites for `a` = `Nat` or `String`; first-class scheme `forall a. (a, a) -> Bool` |
 | `print` | `(String) -> Nat` |
 | `concat` | `(String, String) -> String` |
 | `show_nat` | `(Nat) -> String` |
+| `str_eq`, `str_lt` | `(String, String) -> Bool` |
+| `str_length` | `(String) -> Nat` |
+| `str_slice` | `(String, Nat, Nat) -> String` |
+| `read_line`, `read_stdin` | `() -> String` |
+| `read_file` | `(String) -> String` |
+| `write_file` | `(String, String) -> Nat` |
+| `argc` | `() -> Nat` |
+| `argv` | `(Nat) -> String` |
 
-`succ(expr)` is typed as `Nat -> Nat`. Infix `+`, `*`, `==`, and `<` are
-lowered by the parser to the corresponding primitive applications, and
-`if c then a else b` is lowered to a match over `Bool` (`True`/`False`) before
-type checking.
+`succ(expr)` is typed as `Nat -> Nat`. Infix operators are lowered by the
+parser: `+`, `-`, `*`, `/`, and `%` become `add`, `sub`, `mul`, `div`, and
+`mod`; `==`, `!=`, `<`, `<=`, `>`, and `>=` become `eq`, `neq`, `lt`, `leq`,
+`gt`, and `geq`. `if c then a else b` is lowered to a match over `Bool`
+(`True`/`False`) before type checking.
+
+Primitives are also first-class environment entries, so a bare primitive name
+such as `add` or `eq` infers its scheme and can be passed to higher-order
+functions. For overloaded comparisons, a direct call unifies both operand
+types, accepts `Nat` or `String`, and defaults an unconstrained type variable
+to `Nat`; a first-class comparison value is polymorphic in a single argument
+type and instantiates independently at each use. User `def`s and `let`-bound
+names may shadow primitive names; the checker consults the local/top-level
+environment before the primitive table, matching the compiler's resolution.
+Direct qualified calls to `Math.and`/`Math.or` are desugared to matches so the
+right operand is only evaluated when needed; all other calls are strict.
 
 ## Bindings and recursion
 
@@ -159,6 +182,8 @@ CLI flags:
   constructor families unchecked.
 - Legacy unparameterized `data T = C | D` constructors without explicit field
   types remain monomorphic; use `data T a = C | D(a)` for parametric types.
-- Built-in primitives are monomorphic (no type classes); for example, `eq` is
-  only defined over `Nat` in the primitive table.
+- Built-in arithmetic and string primitives are monomorphic, and overloaded
+  comparisons are special-cased over `Nat` and `String` only; there are no
+  general type classes, so comparing user-defined data types requires an
+  explicit helper.
 - There is no linear-use or unused-variable enforcement yet.

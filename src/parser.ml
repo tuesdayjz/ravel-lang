@@ -1,4 +1,8 @@
-type state = { tokens : Token.t array; mutable index : int }
+type state = {
+  tokens : Token.t array;
+  mutable index : int;
+  mutable match_boundary : int option;
+}
 
 type parsed = {
   imports : string list;
@@ -252,61 +256,73 @@ and parse_match st =
   let scrutinee = parse_expr st in
   expect st (function Token.TWith -> true | _ -> false)
     "expected 'with' after match scrutinee";
-  if current_kind st = Token.TPipe then advance st;
-  let parse_arm () =
-    let pattern = parse_pattern st in
-    expect st matches_arrow "expected '->' after match pattern";
-    (pattern, parse_expr st)
+  let pipe_belongs_here () =
+    match st.match_boundary with
+    | None -> true
+    | Some boundary -> (current st).Token.start_pos.column > boundary
   in
-  let first = parse_arm () in
+  let parse_arm arm_column =
+    let previous = st.match_boundary in
+    st.match_boundary <- Some arm_column;
+    Fun.protect
+      ~finally:(fun () -> st.match_boundary <- previous)
+      (fun () ->
+        let pattern = parse_pattern st in
+        expect st matches_arrow "expected '->' after match pattern";
+        (pattern, parse_expr st))
+  in
+  let had_pipe = current_kind st = Token.TPipe in
+  let first_column =
+    if had_pipe then (
+      let column = (current_pos st).column in
+      advance st;
+      column)
+    else (current_pos st).column
+  in
+  let first = parse_arm first_column in
   let rec loop acc =
     match current_kind st with
-    | Token.TPipe ->
+    | Token.TPipe when pipe_belongs_here () ->
+        let column = (current_pos st).column in
         advance st;
-        loop (parse_arm () :: acc)
+        loop (parse_arm column :: acc)
     | _ -> List.rev acc
   in
   Ast.Match (scrutinee, loop [ first ])
 
 and parse_comparison st =
-  let lhs = parse_additive st in
-  let rec loop lhs =
-    match current_kind st with
-    | Token.TEqEq ->
-        advance st;
-        let rhs = parse_additive st in
-        loop (Ast.Primitive ("eq", [ lhs; rhs ]))
-    | Token.TLt ->
-        advance st;
-        let rhs = parse_additive st in
-        loop (Ast.Primitive ("lt", [ lhs; rhs ]))
-    | _ -> lhs
-  in
-  loop lhs
+  parse_infix st parse_additive
+    [
+      (Token.TEqEq, "eq");
+      (Token.TNeq, "neq");
+      (Token.TLt, "lt");
+      (Token.TLe, "leq");
+      (Token.TGt, "gt");
+      (Token.TGe, "geq");
+    ]
 
 and parse_additive st =
-  let lhs = parse_multiplicative st in
-  let rec loop lhs =
-    match current_kind st with
-    | Token.TPlus ->
-        advance st;
-        let rhs = parse_multiplicative st in
-        loop (Ast.Primitive ("add", [ lhs; rhs ]))
-    | _ -> lhs
-  in
-  loop lhs
+  parse_infix st parse_multiplicative
+    [ (Token.TPlus, "add"); (Token.TMinus, "sub") ]
 
 and parse_multiplicative st =
-  let lhs = parse_postfix st in
+  parse_infix st parse_postfix
+    [
+      (Token.TStar, "mul");
+      (Token.TSlash, "div");
+      (Token.TPercent, "mod");
+    ]
+
+and parse_infix st parse_operand operators =
   let rec loop lhs =
-    match current_kind st with
-    | Token.TStar ->
+    match List.assoc_opt (current_kind st) operators with
+    | Some primitive ->
         advance st;
-        let rhs = parse_postfix st in
-        loop (Ast.Primitive ("mul", [ lhs; rhs ]))
-    | _ -> lhs
+        let rhs = parse_operand st in
+        loop (Ast.Primitive (primitive, [ lhs; rhs ]))
+    | None -> lhs
   in
-  loop lhs
+  loop (parse_operand st)
 
 and parse_postfix st =
   let rec loop callee =
@@ -344,7 +360,7 @@ let starts_type_atom = function
   | _ -> false
 
 let rec parse_type st =
-  let parse_atom () =
+  let parse_ident_type_head () =
     match current_kind st with
     | Token.TIdent _ ->
         let name = parse_qualified_ident st "expected type" in
@@ -352,8 +368,12 @@ let rec parse_type st =
         else if String.contains name '.' then Ast.TyName (name, [])
         else
           let base = base_name name in
-          if starts_uppercase base then Ast.TyName (name, [])
-          else Ast.TyVar name
+          if starts_uppercase base then Ast.TyName (name, []) else Ast.TyVar name
+    | _ -> Ravel_error.parse_error (current_pos st) "expected a type"
+  in
+  let parse_type_atom () =
+    match current_kind st with
+    | Token.TIdent _ -> parse_ident_type_head ()
     | Token.TLParen ->
         advance st;
         let inner = parse_type st in
@@ -361,18 +381,56 @@ let rec parse_type st =
         inner
     | _ -> Ravel_error.parse_error (current_pos st) "expected a type"
   in
-  let head = parse_atom () in
-  match head with
-  | Ast.TyName (name, []) ->
-      let rec arguments acc =
-        if starts_type_atom (current_kind st) then
-          arguments (parse_atom () :: acc)
-        else List.rev acc
+  let parse_type_application () =
+    match current_kind st with
+    | Token.TIdent _ -> (
+        match parse_ident_type_head () with
+        | Ast.TyName (name, []) ->
+            let rec arguments acc =
+              if starts_type_atom (current_kind st) then
+                arguments (parse_type_atom () :: acc)
+              else List.rev acc
+            in
+            Ast.TyName (name, arguments [])
+        | other -> other)
+    | Token.TLParen -> parse_type_atom ()
+    | _ -> Ravel_error.parse_error (current_pos st) "expected a type"
+  in
+  let domain =
+    match current_kind st with
+    | Token.TLParen ->
+        advance st;
+        if current_kind st = Token.TRParen then
+          Ravel_error.parse_error (current_pos st) "expected a type";
+        let first = parse_type st in
+        let rec rest acc =
+          match current_kind st with
+          | Token.TComma ->
+              advance st;
+              rest (parse_type st :: acc)
+          | _ -> List.rev acc
+        in
+        let args = rest [ first ] in
+        expect st matches_rparen "expected ')' after type";
+        (match args with
+        | [ single ] -> `One single
+        | many -> `Tuple many)
+    | _ -> `One (parse_type_application ())
+  in
+  match current_kind st with
+  | Token.TArrow ->
+      advance st;
+      let result = parse_type st in
+      let args =
+        match domain with `One single -> [ single ] | `Tuple many -> many
       in
-      let args = arguments [] in
-      Ast.TyName (name, args)
-  | Ast.TyVar _ -> head
-  | Ast.TyName _ -> head
+      Ast.TyArrow (args, result)
+  | _ -> (
+      match domain with
+      | `One single -> single
+      | `Tuple _ ->
+          Ravel_error.parse_error (current_pos st)
+            "expected '->' after parenthesized function argument types")
 
 let parse_constructor_decl st type_params =
   let ctor_name = expect_constructor_name st "constructor name" in
@@ -467,7 +525,7 @@ let parse_import st =
 
 let parse_source source =
   let tokens = Lexer.tokenize source |> Array.of_list in
-  let st = { tokens; index = 0 } in
+  let st = { tokens; index = 0; match_boundary = None } in
   let rec parse_imports acc =
     match current_kind st with
     | Token.TImport ->

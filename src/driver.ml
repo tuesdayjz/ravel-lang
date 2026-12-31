@@ -1,4 +1,4 @@
-type strategy = First | Random
+type strategy = Interaction_net.strategy = First | Random
 
 type loaded = { program : Ast.program }
 
@@ -40,10 +40,6 @@ let load_file path : loaded =
 let parse_string ?base_dir source = (load_string ?base_dir source).program
 let parse_file path = (load_file path).program
 
-let pick_for_strategy = function
-  | First -> Interaction_net.pick_first
-  | Random -> Interaction_net.pick_random
-
 let initialize_random = function
   | Some seed -> Random.init seed
   | None -> Random.self_init ()
@@ -53,7 +49,7 @@ let initialize_random = function
    [TDyn] escape hatch for constructors not declared in a [data]
    block. [max_steps] caps the number of interactions the reducer may fire. *)
 let run_program ?(type_check = true) ?(allow_undeclared_constructors = false)
-    ?max_steps ?(strategy = First) ?seed program =
+    ?max_steps ?(strategy = First) ?seed ?on_output program =
   initialize_random seed;
   let types =
     if type_check then
@@ -63,8 +59,8 @@ let run_program ?(type_check = true) ?(allow_undeclared_constructors = false)
   let compiled = Compiler.compile program in
   let initial_net = compiled.net in
   let final_net, log =
-    Interaction_net.run ?max_steps ~rules:compiled.rules
-      ~pick:(pick_for_strategy strategy) initial_net
+    Interaction_net.run ?max_steps ?on_output ~rules:compiled.rules
+      ~strategy initial_net
   in
   let value =
     Interaction_net.readback_value final_net
@@ -82,21 +78,21 @@ let run_program ?(type_check = true) ?(allow_undeclared_constructors = false)
   }
 
 let run_loaded ?type_check ?allow_undeclared_constructors ?max_steps ?strategy
-    ?seed (loaded : loaded) =
+    ?seed ?on_output (loaded : loaded) =
   run_program ?type_check ?allow_undeclared_constructors ?max_steps ?strategy
-    ?seed loaded.program
+    ?seed ?on_output loaded.program
 
 let run_string ?base_dir ?type_check ?allow_undeclared_constructors ?max_steps
-    ?strategy ?seed source =
+    ?strategy ?seed ?on_output source =
   let loaded = load_string ?base_dir source in
   run_loaded ?type_check ?allow_undeclared_constructors ?max_steps ?strategy
-    ?seed loaded
+    ?seed ?on_output loaded
 
 let run_file ?type_check ?allow_undeclared_constructors ?max_steps ?strategy
-    ?seed path =
+    ?seed ?on_output path =
   let loaded = load_file path in
   run_loaded ?type_check ?allow_undeclared_constructors ?max_steps ?strategy
-    ?seed loaded
+    ?seed ?on_output loaded
 
 let step_count result = List.length result.log
 let trace result = Interaction_net.show_log result.log

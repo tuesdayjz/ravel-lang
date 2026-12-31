@@ -13,6 +13,7 @@ type config = {
   max_steps : int option;
   strategy : Driver.strategy;
   seed : int option;
+  program_arguments : string list;
 }
 
 let default_config =
@@ -27,13 +28,14 @@ let default_config =
     max_steps = None;
     strategy = Driver.First;
     seed = None;
+    program_arguments = [];
   }
 
 let usage () =
   let text =
     "Usage:\n\
-     \  ravel -e \"PROGRAM\" [OPTIONS]\n\
-     \  ravel FILE.rvl [OPTIONS]\n\n\
+     \  ravel -e \"PROGRAM\" [OPTIONS] [-- PROGRAM_ARGS...]\n\
+     \  ravel FILE.rvl [OPTIONS] [-- PROGRAM_ARGS...]\n\n\
      Options:\n\
      \  --check           parse and type-check only; no evaluation\n\
      \  --dump-types      print inferred top-level signatures and exit\n\
@@ -45,6 +47,7 @@ let usage () =
      \  --dump-net        print the initial interaction net\n\
      \  --strategy first|random   reduction strategy (default: first)\n\
      \  --seed N          seed for the 'random' strategy\n\
+     \  --                end options; remaining arguments are exposed via argc/argv\n\
      \  -h, --help        show this message\n\n\
      Program syntax:\n\
      \  program ::= import* typedef* definition* expr\n\
@@ -52,9 +55,10 @@ let usage () =
      \  typedef ::= data TYPE_NAME type_param* = constructor ('|' constructor)*\n\
      \  constructor ::= CONSTRUCTOR | CONSTRUCTOR(type, ...)\n\
      \  type ::= TYPE_NAME type_atom* | NAME | (type)\n\
+     \         | type_atom -> type | (type, type, ...) -> type\n\
      \  definition ::= def NAME(pattern[, pattern ...]) = expr\n\
      \  pattern ::= 0 | succ(pattern) | CONSTRUCTOR(pattern, ...)\n\
-     \           | NAME | _\n\
+     \           | CONSTRUCTOR | NAME | _\n\
      \  expr ::= INT | STRING | NAME | CONSTRUCTOR | succ(expr)\n\
      \         | expr(expr, ...) | CONSTRUCTOR(expr, ...)\n\
      \         | fun(NAME[, NAME ...]) = expr\n\
@@ -63,10 +67,12 @@ let usage () =
      \         | drop expr in expr\n\
      \         | if expr then expr else expr\n\
      \         | match expr with [|] pattern -> expr (| pattern -> expr)*\n\
-     \         | expr + expr | expr * expr | expr == expr | expr < expr\n\
+     \         | expr + expr | expr - expr | expr * expr | expr / expr\n\
+     \         | expr % expr | expr == expr | expr != expr\n\
+     \         | expr < expr | expr <= expr | expr > expr | expr >= expr\n\
      \         | (expr)\n\
-     \n\
-     \  * binds tighter than +, and both bind tighter than == and <;\n\
+     \    \n\
+     \  * / % bind tighter than + -, which bind tighter than comparisons;\n\
      \    if/then/else desugars over the core Bool type.\n"
   in
   print_string text
@@ -118,12 +124,21 @@ let rec parse_args cfg i =
     | "-h" | "--help" ->
         usage ();
         exit 0
+    | "--" ->
+        let rest =
+          List.init (Array.length Sys.argv - i - 1) (fun offset ->
+              Sys.argv.(i + 1 + offset))
+        in
+        { cfg with program_arguments = cfg.program_arguments @ rest }
     | arg when String.length arg > 0 && arg.[0] = '-' ->
         Ravel_error.compile_error (Printf.sprintf "unknown option '%s'" arg)
     | path ->
-        if cfg.input <> None then
-          Ravel_error.compile_error "provide exactly one input program";
-        parse_args { cfg with input = Some (File path) } (i + 1)
+        if cfg.input = None then
+          parse_args { cfg with input = Some (File path) } (i + 1)
+        else
+          parse_args
+            { cfg with program_arguments = cfg.program_arguments @ [ path ] }
+            (i + 1)
 
 let read_source = function
   | Some (Expr source) -> source
@@ -157,16 +172,20 @@ let execute cfg loaded =
         (fun (name, ty) -> Printf.printf "%s : %s\n" name ty)
         (checked_types cfg loaded)
   | Run ->
+      Interaction_net.set_program_arguments cfg.program_arguments;
       let result =
         Driver.run_loaded ~type_check:(not cfg.no_type_check)
           ~allow_undeclared_constructors:cfg.allow_undeclared_constructors
-          ?max_steps:cfg.max_steps ~strategy:cfg.strategy ?seed:cfg.seed loaded
+          ?max_steps:cfg.max_steps ~strategy:cfg.strategy ?seed:cfg.seed
+          ~on_output:(fun text ->
+            print_string text;
+            flush stdout)
+          loaded
       in
       if cfg.dump_ast then
         Printf.printf "AST: %s\n" (Ast.to_string loaded.program);
       if cfg.dump_net then
         Printf.printf "%s\n" (Interaction_net.dump_net result.initial_net);
-      print_string result.output;
       let value = Interaction_net.value_to_string result.value in
       if cfg.trace then (
         Printf.printf "result: %s\n" value;

@@ -54,6 +54,41 @@
   ADTs, the standard library, strings/output, syntax sugar, modules, native
   arithmetic, and performance/confluence regressions.
 - Track planned work in `TODO.md`.
+- Fix scheduler scaling: replace linear active-pair scans with a persistent
+  order-statistic treap (`min_elt_opt` for `first`, uniform rank via `kth` for
+  `random`), lazily dropping ruleless inert pairs.
+- Fix pattern compiler scaling: branch only on constructors relevant to the
+  current column and compile a single shared default branch.
+- Make readback, value printing, trace rendering, and legacy unary `Nat`
+  conversion iterative to avoid OCaml stack overflows on deep values/traces.
+- Make shadowing consistent between `--check` and runtime, allow user
+  definitions to shadow primitive names, and hide generated `$...` names from
+  values, traces, and diagnostics.
+- Sequence `Print` and file/stdin effects with a linear `World` token so output
+  order is stable across reduction strategies; CLI output now streams and
+  preserves output printed before a runtime error.
+- Expand native primitives: `sub`, `div`, `mod`, `sum_to`, `neq`, `leq`, `gt`,
+  `geq`, string equality/ordering/length/slice, file and stdin I/O, and
+  `argc`/`argv`; `Math` and `String` wrappers now build on these primitives.
+- Support first-class primitive values (for example `List.fold(xs, 0, add)`)
+  with polymorphic first-class comparison schemes; direct overloaded
+  comparisons accept `Nat` or `String` and default unconstrained variables to
+  `Nat`.
+- Add operators `-`, `/`, `%`, `>`, `<=`, `>=`, `!=`; function types in `data`
+  fields (`(Nat) -> Nat`, `(Nat, Nat) -> Nat`); and nested unparenthesized
+  `match` arms.
+- Short-circuit direct qualified `Math.and`/`Math.or` calls via match
+  desugaring, so `Math.and(False, loop(0))` terminates.
+- CLI: accept `-- PROGRAM_ARGS...` and update `--help` syntax/options text.
+- Add regression tests for scheduler/pattern performance, stack-safe rendering,
+  shadowing, internal-name sanitization, operators/function types/nested
+  matches, first-class primitives, overloaded comparisons, short-circuiting,
+  I/O, print ordering, partial output before errors, and CLI arguments.
+- Add `examples/functions_and_operators.rvl` as a concise tour of the new
+  syntax and first-class primitive features.
+- Add a release workflow that tags pushes to `main`, publishes GitHub
+  releases, and submits package updates to `ocaml/opam-repository` from the
+  `tuesdayjz/opam-repository` fork.
 
 ## 1.0.1 (2026-08-09)
 

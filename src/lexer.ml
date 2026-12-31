@@ -54,6 +54,16 @@ let tokenize source =
         lex (i + 1) line (column + 1)
           (make kind start_pos (pos line (column + 1)) :: acc)
       in
+      let two_char next kind =
+        if i + 1 < len && source.[i + 1] = next then
+          Some
+            (lex (i + 2) line (column + 2)
+               (make kind start_pos (pos line (column + 2)) :: acc))
+        else None
+      in
+      let single_or maybe kind =
+        match maybe with Some result -> result | None -> single kind
+      in
       match source.[i] with
       | '(' -> single Token.TLParen
       | ')' -> single Token.TRParen
@@ -61,19 +71,18 @@ let tokenize source =
       | '|' -> single Token.TPipe
       | '.' -> single Token.TDot
       | '+' -> single Token.TPlus
+      | '-' -> single_or (two_char '>' Token.TArrow) Token.TMinus
       | '*' -> single Token.TStar
-      | '<' -> single Token.TLt
-      | '=' ->
-          if i + 1 < len && source.[i + 1] = '=' then
-            lex (i + 2) line (column + 2)
-              (make Token.TEqEq start_pos (pos line (column + 2)) :: acc)
-          else single Token.TEqual
-      | '-' ->
-          if i + 1 < len && source.[i + 1] = '>' then
-            lex (i + 2) line (column + 2)
-              (make Token.TArrow start_pos (pos line (column + 2)) :: acc)
-          else
-            Ravel_error.parse_error start_pos "unexpected character '-'"
+      | '/' -> single Token.TSlash
+      | '%' -> single Token.TPercent
+      | '<' -> single_or (two_char '=' Token.TLe) Token.TLt
+      | '>' -> single_or (two_char '=' Token.TGe) Token.TGt
+      | '!' -> (
+          match two_char '=' Token.TNeq with
+          | Some result -> result
+          | None ->
+              Ravel_error.parse_error start_pos "unexpected character '!'")
+      | '=' -> single_or (two_char '=' Token.TEqEq) Token.TEqual
       | '"' ->
           let buffer = Buffer.create 16 in
           let j = ref (i + 1) in

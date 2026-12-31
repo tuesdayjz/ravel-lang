@@ -2,6 +2,14 @@
 
 import List
 
+def length(text) = str_length(text)
+
+def slice(text, start, stop) = str_slice(text, start, stop)
+
+def equal(left, right) = str_eq(left, right)
+
+def less(left, right) = str_lt(left, right)
+
 def print_line(text) = print(concat(text, "\n"))
 
 def print_nat(n) = print(show_nat(n))

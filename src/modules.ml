@@ -54,6 +54,8 @@ let qualify_parsed ~module_name (parsed : Parser.parsed) : qualified =
   in
   let rec qualify_type = function
     | Ast.TyVar _ as ty -> ty
+    | Ast.TyArrow (args, result) ->
+        Ast.TyArrow (List.map qualify_type args, qualify_type result)
     | Ast.TyName (name, args) ->
         Ast.TyName (qualify_type_name name, List.map qualify_type args)
   in

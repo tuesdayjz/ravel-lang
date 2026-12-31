@@ -130,6 +130,22 @@ let desugar_program (program : Ast.program) =
         Ast.Lambda (params, transform pos body_scope body)
     | Ast.Closure (_, _, _, _) ->
         invalid_arg "Desugar.desugar_program: unexpected Closure node"
+    | Ast.Apply (Ast.Var "Math.and", [ condition; right ]) ->
+        transform pos scope
+          (Ast.Match
+             ( condition,
+               [
+                 (Ast.PConstr ("True", []), right);
+                 (Ast.PConstr ("False", []), Ast.Constr ("False", []));
+               ] ))
+    | Ast.Apply (Ast.Var "Math.or", [ condition; right ]) ->
+        transform pos scope
+          (Ast.Match
+             ( condition,
+               [
+                 (Ast.PConstr ("True", []), Ast.Constr ("True", []));
+                 (Ast.PConstr ("False", []), right);
+               ] ))
     | Ast.Apply (callee, args) ->
         Ast.Apply
           ( transform pos scope callee,

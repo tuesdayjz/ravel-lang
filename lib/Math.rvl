@@ -1,4 +1,6 @@
 # Natural-number arithmetic and boolean helpers.
+# Native primitives use the [nat_*] aliases so these wrappers do not recurse
+# into themselves after module qualification.
 
 def not(False) = True
 def not(True) = False
@@ -15,32 +17,23 @@ def xor(True, b) = not(b)
 def is_zero(0) = True
 def is_zero(succ(_)) = False
 
-def leq(0, _) = True
-def leq(succ(_), 0) = False
-def leq(succ(a), succ(b)) = leq(a, b)
+def leq(a, b) = nat_leq(a, b)
 
-def geq(a, b) = leq(b, a)
+def geq(a, b) = nat_geq(a, b)
 
-def gt(a, b) = lt(b, a)
+def gt(a, b) = nat_gt(a, b)
 
-def neq(a, b) = not(eq(a, b))
+def neq(a, b) = nat_neq(a, b)
 
-def pred(0) = 0
-def pred(succ(n)) = n
+def pred(n) = nat_sub(n, 1)
 
-def sub(0, _) = 0
-def sub(succ(a), 0) = succ(a)
-def sub(succ(a), succ(b)) = sub(a, b)
+def sub(a, b) = nat_sub(a, b)
 
-def diff(a, b) = if lt(a, b) then sub(b, a) else sub(a, b)
+def diff(a, b) = if lt(a, b) then nat_sub(b, a) else nat_sub(a, b)
 
-def max(0, b) = b
-def max(succ(a), 0) = succ(a)
-def max(succ(a), succ(b)) = succ(max(a, b))
+def max(a, b) = if nat_leq(a, b) then b else a
 
-def min(0, _) = 0
-def min(succ(_), 0) = 0
-def min(succ(a), succ(b)) = succ(min(a, b))
+def min(a, b) = if nat_leq(a, b) then a else b
 
 def clamp(x, lo, hi) = min(max(x, lo), hi)
 
@@ -52,24 +45,15 @@ def power(base, succ(n)) = mul(base, power(base, n))
 def fact(0) = 1
 def fact(succ(n)) = mul(succ(n), fact(n))
 
-def sum_to(0) = 0
-def sum_to(succ(n)) = add(succ(n), sum_to(n))
+def sum_to(n) = nat_sum_to(n)
 
-def is_even(0) = True
-def is_even(succ(n)) = is_odd(n)
+def is_even(n) = eq(nat_mod(n, 2), 0)
 
-def is_odd(0) = False
-def is_odd(succ(n)) = is_even(n)
+def is_odd(n) = nat_neq(nat_mod(n, 2), 0)
 
-def div(a, b) =
-  if eq(b, 0) then 0
-  else if lt(a, b) then 0
-  else succ(div(sub(a, b), b))
+def div(a, b) = nat_div(a, b)
 
-def mod(a, b) =
-  if eq(b, 0) then 0
-  else if lt(a, b) then a
-  else mod(sub(a, b), b)
+def mod(a, b) = nat_mod(a, b)
 
 def gcd(a, b) =
   if eq(b, 0) then a

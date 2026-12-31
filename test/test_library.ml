@@ -864,5 +864,60 @@ add(
           "library_cli --help: removed --no-prelude flag still documented";
       if not (Test_support.contains help "standard library") then
         Test_support.failf
-          "library_cli --help: expected standard library import note");
+          "library_cli --help: expected standard library import note";
+      let status, args_output =
+        run_cli ("-e " ^ Filename.quote "argc()" ^ " -- one two")
+      in
+      if status <> 0 || args_output <> "2\n" then
+        Test_support.failf "library_cli argv: expected %S, got %S" "2\n"
+          args_output;
+      let status, argv_output =
+        run_cli
+          ("-e " ^ Filename.quote "concat(argv(0), argv(1))"
+         ^ " -- hello world")
+      in
+      if status <> 0 || argv_output <> "helloworld\n" then
+        Test_support.failf "library_cli argv values: expected %S, got %S"
+          "helloworld\n" argv_output;
+      let run_cli_stdin input args =
+        let output_file = Filename.temp_file "ravel_cli_stdin_" ".out" in
+        let command =
+          Printf.sprintf "printf %%s %s | (cd /tmp && %s %s > %s 2>&1)"
+            (Filename.quote input) (Filename.quote binary) args
+            (Filename.quote output_file)
+        in
+        let status = Sys.command command in
+        let output = Driver.read_file output_file in
+        Sys.remove output_file;
+        (status, output)
+      in
+      let status, line_output =
+        run_cli_stdin "line from stdin\n"
+          ("-e " ^ Filename.quote "read_line()")
+      in
+      if status <> 0 || line_output <> "line from stdin\n" then
+        Test_support.failf "library_cli read_line: expected %S, got %S"
+          "line from stdin\n" line_output;
+      let status, stdin_output =
+        run_cli_stdin "all stdin" ("-e " ^ Filename.quote "read_stdin()")
+      in
+      if status <> 0 || stdin_output <> "all stdin\n" then
+        Test_support.failf "library_cli read_stdin: expected %S, got %S"
+          "all stdin\n" stdin_output;
+      let source =
+        "import String\n\nlet x = String.print_line(\"before\") in\nadd(add(4611686018427387903, x), 1)"
+      in
+      let status, partial_output =
+        run_cli ("-e " ^ Filename.quote source)
+      in
+      if status = 0 then
+        Test_support.failf "library_cli partial output: expected failure";
+      if not (Test_support.contains partial_output "before\n") then
+        Test_support.failf
+          "library_cli partial output: lost output before error: %S"
+          partial_output;
+      if not (Test_support.contains partial_output "natural overflow in addition")
+      then
+        Test_support.failf
+          "library_cli partial output: missing runtime error: %S" partial_output);
   ()

@@ -1,0 +1,49 @@
+# Function types in data, first-class primitives, nested match arms,
+# operators, and short-circuiting Math helpers in one small program.
+
+import List
+import Math
+import String
+
+data Operator = Operator((Nat, Nat) -> Nat)
+
+def apply(Operator(f), x, y) = f(x, y)
+
+def bucket(x) =
+  match x with
+  | 0 -> 10
+  | succ(n) -> match n with
+    | 0 -> 20
+    | succ(k) -> k % 3
+
+def entry(label, value) = concat(label, concat("=", show_nat(value)))
+
+let scaled = apply(Operator(fun(x, y) = x * y - 1), 7, 3) in
+let quotient = 17 / 5 in
+let remainder = bucket(4) in
+let reduced = apply(Operator(sub), 17, 5) in
+let valid =
+  Math.and(
+    scaled >= 20,
+    Math.and(
+      quotient <= 3,
+      Math.and(remainder != 0, Math.or(quotient >= 3, reduced > 10))
+    )
+  )
+in
+let fields =
+  List.Cons(
+    entry("scaled", scaled),
+    List.Cons(
+      entry("quotient", quotient),
+      List.Cons(
+        entry("remainder", remainder),
+        List.Cons(
+          entry("reduced", reduced),
+          List.Cons(if valid then "ok" else "bad", List.Nil)
+        )
+      )
+    )
+  )
+in
+String.print_line(String.join(" ", fields))

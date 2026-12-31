@@ -175,6 +175,37 @@ let run () =
   Test_support.run_test "max_steps_limit" (fun () ->
       Test_support.expect_runtime_error "max_steps_limit" "step limit exceeded"
         (fun () -> Driver.run_string ~max_steps:1 "add(1, 2)");
+      Test_support.expect_runtime_error "max_steps_limit exact boundary"
+        "step limit exceeded"
+        (fun () -> Driver.run_string ~max_steps:2 "add(1, 2)");
+      let exact = Driver.run_string ~max_steps:3 "add(1, 2)" in
+      Test_support.assert_nat_value_equal "max_steps_limit exact boundary" 3
+        exact.Driver.value;
       let result = Driver.run_string ~max_steps:10000 "add(1, 2)" in
       Test_support.assert_nat_value_equal "max_steps_limit (within budget)" 3
-        result.Driver.value)
+        result.Driver.value);
+
+  Test_support.run_test "typecheck_overloaded_comparison_over_strings" (fun () ->
+      Test_support.assert_signatures
+        "typecheck_overloaded_comparison_over_strings"
+        [ ("same", "(String) -> Bool"); ("below", "(Nat) -> Bool") ]
+        (infer
+           "def same(x) = eq(x, \"a\")\n\ndef below(x) = lt(x, 3)\n\n0"));
+
+  Test_support.run_test "typecheck_function_type_fields" (fun () ->
+      Test_support.assert_signatures "typecheck_function_type_fields"
+        [ ("run", "(B, Nat) -> Nat") ]
+        (infer
+           "data B = B((Nat) -> Nat)\n\ndef run(B(f), x) = f(x)\n\nrun(B(fun(y) = y), 0)");
+      Test_support.expect_compile_error_contains
+        "typecheck_function_type_fields mismatch" "type mismatch"
+        (fun () ->
+          ignore
+            (infer
+               "data B = B((Nat) -> Nat)\n\nB(fun(x) = \"bad\")")));
+
+  Test_support.run_test "typecheck_first_class_primitive" (fun () ->
+      Test_support.assert_signatures "typecheck_first_class_primitive"
+        [ ("apply2", "forall a b c. ((b, c) -> a, b, c) -> a") ]
+        (infer
+           "def apply2(f, x, y) = f(x, y)\n\napply2(eq, \"a\", \"a\")"))

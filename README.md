@@ -4,13 +4,18 @@ Ravel is a small functional language that compiles to interaction nets.
 
 ## Features
 
-- Parametric algebraic data types: `data List a = Nil | Cons(a, List a)`
-- Deep, multi-argument pattern matching and `match` expressions
+- Parametric algebraic data types: `data List a = Nil | Cons(a, List a)`,
+  including function-typed fields such as `data Box = Box((Nat) -> Nat)`
+- Deep, multi-argument pattern matching and nested `match` expressions
 - Static Hindley–Milner type inference with polymorphic top-level functions
-- First-class named functions, lambdas, and lexical closures
-- Infix operators (`+`, `*`, `==`, `<`), `if`/`then`/`else`, and literals
-- Native arithmetic (`Nat` stored as a machine integer with checked overflow)
+- First-class named functions, lambdas, lexical closures, and primitive values
+- Infix operators (`+`, `-`, `*`, `/`, `%`, `==`, `!=`, `<`, `<=`, `>`, `>=`),
+  `if`/`then`/`else`, and literals
+- Native arithmetic (`Nat` stored as a machine integer with checked overflow),
+  native string operations and comparisons, and short-circuiting
+  `Math.and`/`Math.or` calls
 - Strings, `concat`, `print`, `show_nat`, and a captured output buffer
+- File and standard-input/output primitives plus CLI program arguments
 - Core booleans (`Bool`, `True`, `False`) plus built-in `Nat` and `String`
 - Embedded standard library modules loaded with `import`: `List`, `Option`,
   `Result`, `Math`, `Map`, `Stack`, `Queue`, `Sort`, `Search`, `String`
@@ -29,6 +34,8 @@ typedef      ::= data TYPE_NAME type_param* = constructor ('|' constructor)*
 type_param   ::= NAME
 constructor  ::= CONSTRUCTOR | CONSTRUCTOR(type, ...)
 type         ::= TYPE_NAME type_atom* | NAME | (type)
+               | type_atom -> type
+               | (type, type, ...) -> type
 definition   ::= def NAME(pattern[, pattern ...]) = expr
 
 pattern      ::= 0
@@ -47,14 +54,18 @@ expr         ::= INT | STRING
                | drop expr in expr
                | if expr then expr else expr
                | match expr with [|] pattern -> expr (| pattern -> expr)*
-               | expr + expr | expr * expr | expr == expr | expr < expr
+               | expr + expr | expr - expr | expr * expr | expr / expr
+               | expr % expr | expr == expr | expr != expr
+               | expr < expr | expr <= expr | expr > expr | expr >= expr
                | (expr)
 ```
 
-`*` binds tighter than `+`, and both bind tighter than `==` and `<`.
+`*`, `/`, and `%` bind tighter than `+` and `-`, and both bind tighter than
+the comparison operators. Comparison operators chain left-to-right.
 Variable application is written `f(x, y)`; `f` alone is a first-class value.
 `if c then a else b` desugars to a match over the core `Bool` type
-(`True`/`False`).
+(`True`/`False`). Nested `match` arms may be unparenthesized when indented
+past the enclosing arm's `|` column.
 
 A `data` declaration groups constructor names and can be parameterized:
 
@@ -101,7 +112,7 @@ String.print_line(concat("best=", show_nat(answer)))
 | `Queue` | type `Queue a`, `Queue`; `from_list`, `to_list`, `is_empty`, `size`, `enqueue`, `enqueue_all`, `peek`, `drop`, `map`, `reverse`, `clear` |
 | `Sort` | `insert`, `insertion_sort`, `sort_desc`, `is_sorted`, `merge`, `dedup_sorted`, `unique_sorted` over `List Nat` |
 | `Search` | `index_of`, `find_index`, `contains`, `find`, `head`, `last`, `nth`, `min_nat`, `max_nat`, `count_nat`, `remove_nat` over lists |
-| `String` | `print_line`, `print_nat`, `print_nat_line`, `repeat`, `join`, `concat_all`, `join_lines`, `print_list`, `surround`, `quote`, `parens`, `pad_left`, `pad_right` |
+| `String` | `length`, `slice`, `equal`, `less`, `print_line`, `print_nat`, `print_nat_line`, `repeat`, `join`, `concat_all`, `join_lines`, `print_list`, `surround`, `quote`, `parens`, `pad_left`, `pad_right` |
 
 Types and constructors are qualified too: `List.List a`, `List.Nil`,
 `Option.Option a`, `Option.Some(x)`, `Map.Tree a`, and so on. Core `Bool`,
@@ -110,9 +121,25 @@ whose names mention `Nat` (for example `Search.min_nat`, `Stack.contains_nat`,
 or `Sort` and `Map` key operations) are specialized to naturals; the remaining
 list, option, result, stack, and queue helpers are polymorphic.
 
-Built-in primitives are `add`, `mul`, `eq`, `lt`, `print`, `concat`, and
-`show_nat`, plus `succ(...)` for naturals. `print` returns `Nat(0)` and
+Built-in primitives are `add`, `mul`, `sub`, `div`, `mod`, `sum_to`,
+comparisons `eq`, `neq`, `lt`, `leq`, `gt`, `geq` (overloaded over `Nat` and
+`String` at call sites), string operations `concat`, `show_nat`, `str_eq`,
+`str_lt`, `str_length`, `str_slice`, output `print`, I/O `read_line`,
+`read_stdin`, `read_file`, `write_file`, and argv access via `argc`/`argv`,
+plus `succ(...)` for naturals. Primitives are first-class values, so they can
+be passed to higher-order functions (for example `List.fold(xs, 0, add)`).
+`sub` saturates at zero, `div`/`mod` by zero return `0`, and checked
+arithmetic overflow raises a runtime error. `print` returns `Nat(0)` and
 records its string in the net's output; `String.print_line` appends a newline.
+Effectful operations are sequenced by a linear world token threaded through
+the compiled net, so output order follows program order regardless of
+reduction strategy. Output is streamed by the CLI and preserved if a later
+step fails.
+
+`Math.and` and `Math.or` are short-circuited when called directly by their
+qualified names: the right operand is evaluated only when the left operand
+requires it. The underlying helpers remain strict when passed as first-class
+values.
 
 ### Modules
 
@@ -175,7 +202,8 @@ Variables do not require manual resource management. The compiler inserts:
 - a direct wire for one use
 - a fresh labeled `Dup` tree for multiple uses
 
-Explicit `dup` and `drop` remain supported. Evaluation is currently strict:
+Explicit `dup` and `drop` remain supported. Evaluation is currently strict
+apart from the direct `Math.and`/`Math.or` short-circuit desugaring:
 `drop loop(0) in 1` diverges.
 
 ## Build and test
@@ -193,6 +221,28 @@ Install for the current user:
 ```sh
 make install
 ```
+
+## Releasing
+
+Releases are automated by `.github/workflows/release.yml`. Add a repository
+secret named `GH_TOKEN` containing a classic GitHub personal access token with
+the `repo` scope (used to push tags and to submit from the
+`tuesdayjz/opam-repository` fork to `ocaml/opam-repository`).
+
+On each push to `main`, the workflow:
+
+1. Chooses the next `vX.Y.Z` tag. A concrete version heading in `CHANGES.md`
+   that is newer than the latest tag takes precedence; otherwise the patch
+   version is bumped. The workflow can also be started manually with an
+   explicit version.
+2. Runs the build, test suite, and `dune-release lint`.
+3. Creates and pushes an annotated tag, builds the release archive, publishes
+   the GitHub release, and opens a pull request against
+   `ocaml/opam-repository`.
+
+To choose a minor or major bump, add the version to `CHANGES.md` before merging
+(for example, `## 1.1.0 (2026-12-31)` with its notes) or run the workflow
+manually and supply the version.
 
 ## Run
 
@@ -212,11 +262,13 @@ ravel --trace examples/closures.rvl             # result, step count, trace
 ravel --dump-ast examples/closures.rvl
 ravel --dump-net examples/closures.rvl
 ravel --strategy random --seed 42 examples/closures.rvl
+ravel -e 'argc()' -- hello world              # program arguments after --
 ```
 
 Typed programs reduce to a normal form and print the final value after any
 captured `print` output. `--trace` reports the result, number of interactions,
-and the fired rule trace.
+and the fired rule trace. Generated internal names such as `$match_*` are
+hidden from values, traces, and user-facing errors.
 
 ## Documentation
 
@@ -244,6 +296,8 @@ and the fired rule trace.
 - `examples/receipt.rvl` — string building, `show_nat`, and `String.print_line`
 - `examples/stdlib_tour.rvl` — combined tour of `List`, `Option`, `Math`,
   `Sort`, `Search`, and `String`
+- `examples/functions_and_operators.rvl` — function-typed data fields,
+  first-class primitives, nested `match`, operators, and short-circuit `Math`
 - `examples/modules/shapes.rvl` — imports, qualified types/constructors/
   functions, and data declarations using `examples/modules/Geometry.rvl`
 

@@ -5,6 +5,14 @@ module StringSet = Set.Make (String)
 
 type env = Interaction_net.port list StringMap.t
 
+let display_function_name name =
+  if String.length name > 0 && name.[0] = '$' then "match expression"
+  else name
+
+let function_subject name =
+  let shown = display_function_name name in
+  if shown = name then Printf.sprintf "function '%s'" shown else shown
+
 type closure_spec = {
   closure_id : int;
   params : string list;
@@ -24,6 +32,7 @@ type decision_tree =
       column : int;
       preserve : bool;
       cases : (string * int * decision_tree) list;
+      default : decision_tree option;
     }
 
 type function_spec = {
@@ -50,23 +59,19 @@ type compiled_program = {
   rules : Interaction_net.rulebook;
 }
 
-let reserved_function_names =
+let basis_symbols =
   [
-    "add"; "mul"; "eq"; "lt"; "print"; "concat"; "show_nat"; "succ";
-    "Z"; "S"; "Add"; "Mul"; "Eq"; "Lt"; "Print"; "Concat"; "ShowNat";
-    "Dup"; "Era"; "Root";
+    "Z"; "S"; "Succ"; "Nat"; "String"; "True"; "False"; "World"; "Dup";
+    "Era"; "Root"; "$nullary";
   ]
+
+let internal_symbols =
+  basis_symbols @ List.map Primitives.agent_symbol Primitives.all
+
+let reserved_function_names = "succ" :: internal_symbols
 
 let reserved_constructor_names =
-  [
-    "Z"; "S"; "Succ"; "Nat"; "String"; "Add"; "Mul"; "Eq"; "Lt"; "Print";
-    "Concat"; "ShowNat"; "Dup"; "Era"; "Root";
-  ]
-
-let ensure_fresh name env =
-  if StringMap.mem name env then
-    Ravel_error.compile_error
-      (Printf.sprintf "variable '%s' is already bound in this scope" name)
+  List.filter (fun name -> name <> "True" && name <> "False") internal_symbols
 
 let consume name env =
   match StringMap.find_opt name env with
@@ -141,10 +146,62 @@ let distribute_port count port net =
     build count port net
 
 let bind_for_body name port body env net =
-  ensure_fresh name env;
   let ports, net = distribute_port (count_uses name body) port net in
   let env = if ports = [] then env else StringMap.add name ports env in
   (env, net)
+
+let connect_world p q net = if p = q then net else Interaction_net.connect p q net
+
+let connect_ports ?(start = 1) agent_id ports net =
+  let rec loop slot ports net =
+    match ports with
+    | [] -> net
+    | port :: rest ->
+        loop (slot + 1) rest
+          (Interaction_net.connect (agent_id, slot) port net)
+  in
+  loop start ports net
+
+let save_bindings names env =
+  List.map (fun name -> (name, StringMap.find_opt name env)) names
+
+let without_bindings names env =
+  List.fold_left (fun env name -> StringMap.remove name env) env names
+
+let restore_bindings saved env =
+  List.fold_left
+    (fun env (name, ports) ->
+      let env = StringMap.remove name env in
+      match ports with Some ports -> StringMap.add name ports env | None -> env)
+    env saved
+
+(* Instantiate a primitive agent and wire its operands, result, and (for
+   effectful primitives) the linear World token. Returns the result port, the
+   World token produced, and the extended net. *)
+let build_primitive_operation prim arg_ports world net =
+  let expected = Primitives.arity prim in
+  if List.length arg_ports <> expected then
+    invalid_arg "build_primitive_operation: wrong number of arguments";
+  let uses_world = Primitives.uses_world prim in
+  let result_slot = if expected = 0 then 1 else expected in
+  let world_slots = if uses_world then 2 else 0 in
+  let op_id, net =
+    Interaction_net.new_agent (Primitives.agent_symbol prim)
+      (result_slot + world_slots) net
+  in
+  let net =
+    if expected = 0 then
+      let trigger, net = Interaction_net.new_agent "$nullary" 0 net in
+      Interaction_net.connect (trigger, 0) (op_id, 0) net
+    else connect_ports ~start:0 op_id arg_ports net
+  in
+  if uses_world then
+    let net = Interaction_net.connect (op_id, result_slot + 1) world net in
+    ((op_id, result_slot), (op_id, result_slot + 2), net)
+  else ((op_id, result_slot), world, net)
+
+let add_names names set =
+  List.fold_left (fun set name -> StringSet.add name set) set names
 
 let rec free_vars bound = function
   | Ast.Int _ | Ast.String _ -> StringSet.empty
@@ -163,10 +220,7 @@ let rec free_vars bound = function
         (free_vars (bound |> StringSet.add left |> StringSet.add right) body)
   | Ast.Drop (value, body) ->
       StringSet.union (free_vars bound value) (free_vars bound body)
-  | Ast.Lambda (params, body) ->
-      free_vars
-        (List.fold_left (fun bound param -> StringSet.add param bound) bound params)
-        body
+  | Ast.Lambda (params, body) -> free_vars (add_names params bound) body
   | Ast.Closure (_, _, captures, _) ->
       List.fold_left (fun free name -> StringSet.add name free) StringSet.empty captures
   | Ast.Apply (callee, args) ->
@@ -202,11 +256,9 @@ let closure_convert_program program =
     | Ast.Drop (value, body) -> Ast.Drop (convert bound value, convert bound body)
     | Ast.Lambda (params, body) ->
         ensure_distinct params "lambda parameter";
-        let body_bound =
-          List.fold_left (fun names param -> StringSet.add param names) bound params
-        in
+        let body_bound = add_names params bound in
         let body = convert body_bound body in
-        let param_set = List.fold_left (fun set p -> StringSet.add p set) StringSet.empty params in
+        let param_set = add_names params StringSet.empty in
         let captures =
           StringSet.inter bound (free_vars param_set body) |> StringSet.elements
         in
@@ -221,24 +273,15 @@ let closure_convert_program program =
           ( convert bound scrutinee,
             List.map
               (fun (pattern, body) ->
-                let arm_bound =
-                  List.fold_left
-                    (fun names n -> StringSet.add n names)
-                    bound (Ast.pattern_names pattern)
-                in
+                let arm_bound = add_names (Ast.pattern_names pattern) bound in
                 (pattern, convert arm_bound body))
               arms )
   in
   let definitions =
     List.map
       (fun def ->
-        let bound =
-          List.fold_left
-            (fun names pattern ->
-              List.fold_left (fun names n -> StringSet.add n names) names
-                (Ast.pattern_names pattern))
-            StringSet.empty def.Ast.patterns
-        in
+        let names = List.concat_map Ast.pattern_names def.Ast.patterns in
+        let bound = add_names names StringSet.empty in
         { def with Ast.body = convert bound def.Ast.body })
       program.Ast.definitions
   in
@@ -248,125 +291,120 @@ let closure_symbol id = Printf.sprintf "$closure:%d" id
 let function_symbol name = Printf.sprintf "$function:%s" name
 let apply_symbol arity = Printf.sprintf "$apply:%d" arity
 
-let rec compile_expr ctx env net = function
+let rec compile_expr ctx env net world = function
   | Ast.Int n ->
       let id, net = Interaction_net.build_num n net in
-      ((id, 0), env, net)
+      ((id, 0), env, net, world)
   | Ast.String text ->
       let id, net = Interaction_net.new_string text net in
-      ((id, 0), env, net)
+      ((id, 0), env, net, world)
   | Ast.Var name -> (
       match StringMap.find_opt name env with
       | Some _ ->
           let port, env = consume name env in
-          (port, env, net)
+          (port, env, net, world)
       | None when FunctionMap.mem name ctx.functions ->
-          let closure, net = Interaction_net.new_agent (function_symbol name) 0 net in
-          ((closure, 0), env, net)
-      | None -> Ravel_error.compile_error (Printf.sprintf "undefined variable '%s'" name))
-  | Ast.Succ expr -> compile_operation ctx env net "Succ" [ expr ]
+          let closure, net =
+            Interaction_net.new_agent (function_symbol name) 0 net
+          in
+          ((closure, 0), env, net, world)
+      | None -> (
+          match Primitives.of_name name with
+          | Some prim ->
+              let primitive, net =
+                Interaction_net.new_agent (Primitives.value_symbol prim) 0 net
+              in
+              ((primitive, 0), env, net, world)
+          | None ->
+              Ravel_error.compile_error
+                (Printf.sprintf "undefined variable '%s'" name)))
+  | Ast.Succ expr -> compile_operation ctx env net "Succ" world [ expr ]
   | Ast.Constr (name, args) ->
-      let arg_ports, env, net =
-        List.fold_left
-          (fun (ports, env, net) arg ->
-            let port, env, net = compile_expr ctx env net arg in
-            (port :: ports, env, net))
-          ([], env, net) args
+      let arg_ports, env, net, world =
+        compile_args ctx env net world args
       in
-      let arg_ports = List.rev arg_ports in
-      let ctor_id, net = Interaction_net.new_agent name (List.length arg_ports) net in
-      let net =
-        List.fold_left2
-          (fun net slot port -> Interaction_net.connect (ctor_id, slot) port net)
-          net
-          (List.init (List.length arg_ports) (fun index -> index + 1))
-          arg_ports
+      let ctor_id, net =
+        Interaction_net.new_agent name (List.length arg_ports) net
       in
-      ((ctor_id, 0), env, net)
-  | Ast.Primitive (name, args) -> compile_primitive ctx env net name args
+      let net = connect_ports ctor_id arg_ports net in
+      ((ctor_id, 0), env, net, world)
+  | Ast.Primitive (name, args) ->
+      compile_primitive ctx env net name world args
   | Ast.Let (name, value, body) ->
-      ensure_fresh name env;
-      let value_port, env, net = compile_expr ctx env net value in
-      let env_with_binding, net = bind_for_body name value_port body env net in
-      let result_port, env_after, net = compile_expr ctx env_with_binding net body in
-      (result_port, StringMap.remove name env_after, net)
+      let value_port, env, net, world = compile_expr ctx env net world value in
+      let outer = save_bindings [ name ] env in
+      let env = without_bindings [ name ] env in
+      let env, net = bind_for_body name value_port body env net in
+      let result_port, env_after, net, world =
+        compile_expr ctx env net world body
+      in
+      (result_port, restore_bindings outer env_after, net, world)
   | Ast.Dup (value, left, right, body) ->
-      ensure_fresh left env;
-      ensure_fresh right env;
       if left = right then
         Ravel_error.compile_error "dup binders must be distinct";
-      let value_port, env, net = compile_expr ctx env net value in
+      let value_port, env, net, world = compile_expr ctx env net world value in
+      let outer = save_bindings [ left; right ] env in
+      let env = without_bindings [ left; right ] env in
       let dup_id, net = Interaction_net.new_dup net in
       let net = Interaction_net.connect (dup_id, 0) value_port net in
-      let env_with_dups, net = bind_for_body left (dup_id, 1) body env net in
-      let env_with_dups, net =
-        bind_for_body right (dup_id, 2) body env_with_dups net
+      let env, net = bind_for_body left (dup_id, 1) body env net in
+      let env, net = bind_for_body right (dup_id, 2) body env net in
+      let result_port, env_after, net, world =
+        compile_expr ctx env net world body
       in
-      let result_port, env_after, net = compile_expr ctx env_with_dups net body in
-      let env_after = env_after |> StringMap.remove left |> StringMap.remove right in
-      (result_port, env_after, net)
+      (result_port, restore_bindings outer env_after, net, world)
   | Ast.Drop (value, body) ->
-      let value_port, env, net = compile_expr ctx env net value in
+      let value_port, env, net, world = compile_expr ctx env net world value in
       let net = erase_port value_port net in
-      compile_expr ctx env net body
+      compile_expr ctx env net world body
   | Ast.Lambda _ -> invalid_arg "compile_expr: unconverted lambda"
   | Ast.Closure (id, _params, captures, _body) ->
-      let capture_ports, env, net =
+      let capture_ports, env, net, world =
         List.fold_left
-          (fun (ports, env, net) capture ->
-            let port, env, net = compile_expr ctx env net (Ast.Var capture) in
-            (port :: ports, env, net))
-          ([], env, net) captures
+          (fun (ports, env, net, world) capture ->
+            let port, env, net, world =
+              compile_expr ctx env net world (Ast.Var capture)
+            in
+            (port :: ports, env, net, world))
+          ([], env, net, world) captures
       in
       let capture_ports = List.rev capture_ports in
       let closure, net =
         Interaction_net.new_agent (closure_symbol id) (List.length captures) net
       in
-      let net =
-        List.fold_left2
-          (fun net slot port -> Interaction_net.connect (closure, slot) port net)
-          net
-          (List.init (List.length captures) (fun index -> index + 1))
-          capture_ports
-      in
-      ((closure, 0), env, net)
+      let net = connect_ports closure capture_ports net in
+      ((closure, 0), env, net, world)
   | Ast.Match _ ->
       invalid_arg "compile_expr: un-desugared match expression"
   | Ast.Apply (Ast.Var name, args)
     when not (StringMap.mem name env) && not (FunctionMap.mem name ctx.functions) ->
       (match Primitives.of_name name with
-      | Some _ -> compile_primitive ctx env net name args
+      | Some _ -> compile_primitive ctx env net name world args
       | None ->
           Ravel_error.compile_error
             (Printf.sprintf "undefined function '%s'" name))
-  | Ast.Apply (callee, args) -> compile_apply ctx env net callee args
+  | Ast.Apply (callee, args) -> compile_apply ctx env net world callee args
 
-and compile_operation ctx env net symbol args =
-  let arity = List.length args in
-  if arity = 0 then invalid_arg "compile_operation: at least one argument is required";
-  let arg_ports, env, net =
+and compile_args ctx env net world args =
+  let ports, env, net, world =
     List.fold_left
-      (fun (ports, env, net) arg ->
-        let port, env, net = compile_expr ctx env net arg in
-        (port :: ports, env, net))
-      ([], env, net) args
+      (fun (ports, env, net, world) arg ->
+        let port, env, net, world = compile_expr ctx env net world arg in
+        (port :: ports, env, net, world))
+      ([], env, net, world) args
   in
-  let arg_ports = List.rev arg_ports in
-  match arg_ports with
-  | [] -> assert false
-  | first :: rest ->
-      let op_id, net = Interaction_net.new_agent symbol arity net in
-      let net = Interaction_net.connect (op_id, 0) first net in
-      let net =
-        List.fold_left2
-          (fun net slot port -> Interaction_net.connect (op_id, slot) port net)
-          net
-          (List.init (arity - 1) (fun index -> index + 1))
-          rest
-      in
-      ((op_id, arity), env, net)
+  (List.rev ports, env, net, world)
 
-and compile_primitive ctx env net name args =
+and compile_operation ctx env net symbol world args =
+  let arg_ports, env, net, world = compile_args ctx env net world args in
+  if arg_ports = [] then
+    invalid_arg "compile_operation: at least one argument is required";
+  let arity = List.length arg_ports in
+  let op_id, net = Interaction_net.new_agent symbol arity net in
+  let net = connect_ports ~start:0 op_id arg_ports net in
+  ((op_id, arity), env, net, world)
+
+and compile_primitive ctx env net name world args =
   let prim =
     match Primitives.of_name name with
     | Some prim -> prim
@@ -379,33 +417,22 @@ and compile_primitive ctx env net name args =
     Ravel_error.compile_error
       (Printf.sprintf "'%s' expects exactly %d argument(s), got %d" name
          expected (List.length args));
-  compile_operation ctx env net (Primitives.agent_symbol prim) args
+  let arg_ports, env, net, world = compile_args ctx env net world args in
+  let result, world, net = build_primitive_operation prim arg_ports world net in
+  (result, env, net, world)
 
-and compile_apply ctx env net callee args =
-  let callee_port, env, net = compile_expr ctx env net callee in
-  let arg_ports, env, net =
-    List.fold_left
-      (fun (ports, env, net) arg ->
-        let port, env, net = compile_expr ctx env net arg in
-        (port :: ports, env, net))
-      ([], env, net) args
-  in
-  let arg_ports = List.rev arg_ports in
+and compile_apply ctx env net world callee args =
+  let callee_port, env, net, world = compile_expr ctx env net world callee in
+  let arg_ports, env, net, world = compile_args ctx env net world args in
+  let arg_count = List.length arg_ports in
   let apply, net =
-    Interaction_net.new_agent (apply_symbol (List.length args))
-      (List.length args + 1) net
+    Interaction_net.new_agent (apply_symbol arg_count) (arg_count + 3) net
   in
-  let net = Interaction_net.connect (apply, 0) callee_port net in
-  let net =
-    List.fold_left2
-      (fun net slot port -> Interaction_net.connect (apply, slot) port net)
-      net
-      (List.init (List.length arg_ports) (fun index -> index + 1))
-      arg_ports
-  in
-  ((apply, List.length args + 1), env, net)
+  let net = connect_ports ~start:0 apply (callee_port :: arg_ports) net in
+  let net = Interaction_net.connect (apply, arg_count + 2) world net in
+  ((apply, arg_count + 1), env, net, (apply, arg_count + 3))
 
-and compile_leaf ctx row values output net =
+and compile_leaf ctx row values output world_in world_out net =
   if List.length row.patterns <> List.length values then
     invalid_arg "compile_leaf";
   let env, net =
@@ -417,32 +444,33 @@ and compile_leaf ctx row values output net =
         | _ -> invalid_arg "compile_leaf: refutable pattern remains")
       (StringMap.empty, net) row.patterns values
   in
-  let result, _env_after, net = compile_expr ctx env net row.body in
-  Interaction_net.connect result output net
+  let result, _env_after, net, body_world =
+    compile_expr ctx env net world_in row.body
+  in
+  let net = Interaction_net.connect result output net in
+  connect_world body_world world_out net
 
-and instantiate_tree ctx tree values output net =
+and instantiate_tree ctx tree values output world_in world_out net =
   match tree with
-  | Leaf row -> compile_leaf ctx row values output net
+  | Leaf row -> compile_leaf ctx row values output world_in world_out net
   | Switch { symbol; column; preserve; _ } ->
       let selected = List.nth values column in
       let others = List.filteri (fun index _ -> index <> column) values in
-      let inspected, auxiliaries, net =
+      let inspected, saved, net =
         if preserve then
           let dup, net = Interaction_net.new_dup net in
           let net = Interaction_net.connect (dup, 0) selected net in
-          ((dup, 1), others @ [ (dup, 2) ], net)
-        else (selected, others, net)
+          ((dup, 1), Some (dup, 2), net)
+        else (selected, None, net)
+      in
+      let ports =
+        others @ Option.to_list saved @ [ output; world_in; world_out ]
       in
       let agent, net =
-        Interaction_net.new_agent symbol (List.length auxiliaries + 1) net
+        Interaction_net.new_agent symbol (List.length ports) net
       in
       let net = Interaction_net.connect (agent, 0) inspected net in
-      let ports = auxiliaries @ [ output ] in
-      List.fold_left2
-        (fun net slot port -> Interaction_net.connect (agent, slot) port net)
-        net
-        (List.init (List.length ports) (fun index -> index + 1))
-        ports
+      connect_ports agent ports net
 
 let normalize_pattern = function
   | Ast.PZero -> Ast.PConstr ("Z", [])
@@ -536,16 +564,18 @@ let validate_exhaustiveness families function_name patterns has_fallback =
         if missing <> [] then
           Ravel_error.compile_error
             (Printf.sprintf
-               "function '%s' is non-exhaustive for data type '%s'; missing constructor(s): %s, or include a variable or '_' fallback"
-               function_name family.family_name (String.concat ", " missing))
+               "%s is non-exhaustive for data type '%s'; missing constructor(s): %s, or include a variable or '_' fallback"
+               (function_subject function_name) family.family_name
+               (String.concat ", " missing))
     | families ->
         let names =
-          families |> List.map (fun family -> family.family_name) |> List.sort_uniq compare
+          families |> List.map (fun family -> family.family_name)
+          |> List.sort_uniq compare
         in
         Ravel_error.compile_error
           (Printf.sprintf
-             "function '%s' mixes constructors from different data types in one pattern column: %s"
-             function_name (String.concat ", " names))
+             "%s mixes constructors from different data types in one pattern column: %s"
+             (function_subject function_name) (String.concat ", " names))
 
 let fresh_match_symbol =
   let next = ref 0 in
@@ -561,7 +591,9 @@ let rec build_decision_tree constructors families function_name rows =
       | row :: _ -> Leaf row
       | [] -> invalid_arg "build_decision_tree")
   | Some column ->
-      let column_patterns = List.map (fun row -> List.nth row.patterns column) rows in
+      let column_patterns =
+        List.map (fun row -> List.nth row.patterns column) rows
+      in
       let has_fallback =
         List.exists
           (function Ast.PVar _ | Ast.PWildcard -> true | _ -> false)
@@ -571,47 +603,82 @@ let rec build_decision_tree constructors families function_name rows =
         List.exists (function Ast.PVar _ -> true | _ -> false) column_patterns
       in
       validate_exhaustiveness families function_name column_patterns has_fallback;
-      let constructors_to_branch =
-        if has_fallback then ConstructorMap.bindings constructors
-        else unique_constructors column_patterns
+      let constructors_to_branch = unique_constructors column_patterns in
+      let append_saved row saved_pattern =
+        if preserve then
+          { row with patterns = row.patterns @ [ saved_pattern ] }
+        else row
       in
       let specialize constructor arity row =
         let selected = List.nth row.patterns column in
         let saved_pattern =
-          if preserve then
-            match selected with Ast.PVar name -> Ast.PVar name | _ -> Ast.PWildcard
-          else Ast.PWildcard
+          match selected with
+          | Ast.PVar name -> Ast.PVar name
+          | _ -> Ast.PWildcard
         in
-        let row =
-          if preserve then { row with patterns = row.patterns @ [ saved_pattern ] }
-          else row
-        in
+        let row = append_saved row saved_pattern in
         match selected with
         | Ast.PConstr (name, fields) when name = constructor ->
-            Some { row with patterns = replace_column column fields row.patterns }
+            Some
+              {
+                row with
+                patterns = replace_column column fields row.patterns;
+              }
         | Ast.PConstr _ -> None
         | Ast.PVar _ | Ast.PWildcard ->
             Some
               {
                 row with
                 patterns =
-                  replace_column column (List.init arity (fun _ -> Ast.PWildcard))
+                  replace_column column
+                    (List.init arity (fun _ -> Ast.PWildcard))
                     row.patterns;
               }
+        | Ast.PZero | Ast.PSucc _ -> assert false
+      in
+      let specialize_default row =
+        let selected = List.nth row.patterns column in
+        match selected with
+        | Ast.PVar name ->
+            let row = append_saved row (Ast.PVar name) in
+            Some
+              {
+                row with
+                patterns = replace_column column [] row.patterns;
+              }
+        | Ast.PWildcard ->
+            let row = append_saved row Ast.PWildcard in
+            Some
+              {
+                row with
+                patterns = replace_column column [] row.patterns;
+              }
+        | Ast.PConstr _ -> None
         | Ast.PZero | Ast.PSucc _ -> assert false
       in
       let cases =
         List.filter_map
           (fun (constructor, arity) ->
-            let specialized = List.filter_map (specialize constructor arity) rows in
+            let specialized =
+              List.filter_map (specialize constructor arity) rows
+            in
             match specialized with
             | [] -> None
             | _ ->
                 Some
                   ( constructor,
                     arity,
-                    build_decision_tree constructors families function_name specialized ))
+                    build_decision_tree constructors families function_name
+                      specialized ))
           constructors_to_branch
+      in
+      let default_rows = List.filter_map specialize_default rows in
+      let default =
+        match default_rows with
+        | [] -> None
+        | rows ->
+            Some
+              (build_decision_tree constructors families function_name rows)
       in
       Switch
         {
@@ -619,6 +686,7 @@ let rec build_decision_tree constructors families function_name rows =
           column;
           preserve;
           cases;
+          default;
         }
 
 let clause_arity def = List.length def.Ast.patterns
@@ -652,22 +720,6 @@ let build_function_specs definitions constructors families =
       FunctionMap.add name { name; arity; tree } specs)
     grouped FunctionMap.empty
 
-let rebuild_constructor name fields net =
-  let constructor, net = Interaction_net.new_agent name (List.length fields) net in
-  let net =
-    List.fold_left2
-      (fun net slot field -> Interaction_net.connect (constructor, slot) field net)
-      net
-      (List.init (List.length fields) (fun index -> index + 1))
-      fields
-  in
-  ((constructor, 0), net)
-
-let split_last items =
-  match List.rev items with
-  | last :: reversed_rest -> (List.rev reversed_rest, last)
-  | [] -> invalid_arg "split_last"
-
 let insert_at index inserted items =
   let rec loop current = function
     | rest when current = index -> inserted @ rest
@@ -676,89 +728,104 @@ let insert_at index inserted items =
   in
   loop 0 items
 
-let instantiate_switch_branch ctx child column preserve fields interface net =
-  let auxiliary_values, output = split_last interface in
-  let other_values, saved =
-    if preserve then
-      let others, saved = split_last auxiliary_values in
-      (others, Some saved)
-    else (auxiliary_values, None)
+let split_switch_interface preserve interface =
+  match List.rev interface with
+  | world_out :: world_in :: output :: rest_reversed ->
+      let rest = List.rev rest_reversed in
+      let other_values, saved =
+        if preserve then
+          match List.rev rest with
+          | saved :: reversed_others ->
+              (List.rev reversed_others, Some saved)
+          | [] -> invalid_arg "switch interface missing saved value"
+        else (rest, None)
+      in
+      (other_values, saved, output, world_in, world_out)
+  | _ -> invalid_arg "switch interface too short"
+
+let instantiate_switch ctx ?fields ~column child preserve interface net =
+  let other_values, saved, output, world_in, world_out =
+    split_switch_interface preserve interface
   in
-  let values = insert_at column fields other_values in
   let values =
-    match saved with Some port -> values @ [ port ] | None -> values
+    (match fields with
+    | Some fields -> insert_at column fields other_values
+    | None -> other_values)
+    @ Option.to_list saved
   in
-  instantiate_tree ctx child values output net
+  instantiate_tree ctx child values output world_in world_out net
 
 let rec install_tree_rules ctx function_name tree =
   match tree with
   | Leaf _ -> ()
-  | Switch { symbol; column; preserve; cases } ->
+  | Switch { symbol; column; preserve; cases; default } ->
+      let install_case constructor handler =
+        Interaction_net.def_rule ctx.rulebook constructor symbol
+          (fun _value _switch fields interface net ->
+            handler fields interface net)
+      in
+      let install_child constructor child =
+        if constructor <> "Z" && constructor <> "S" then
+          install_case constructor (fun fields interface net ->
+              instantiate_switch ctx ~fields ~column child preserve interface
+                net);
+        install_tree_rules ctx function_name child
+      in
       List.iter
-        (fun (constructor, _arity, child) ->
-          (match constructor with
-          | "Z" | "S" ->
-              ()
-              (* Nat switches are installed once below, dispatching on the
-                 payload of a native Nat value. *)
-          | _ ->
-              Interaction_net.def_rule ctx.rulebook constructor symbol
-                (fun _value _switch fields interface net ->
-                  instantiate_switch_branch ctx child column preserve fields
-                    interface net));
-          install_tree_rules ctx function_name child)
+        (fun (constructor, _arity, child) -> install_child constructor child)
         cases;
-      if
-        List.exists
-          (fun (constructor, _, _) -> constructor = "Z" || constructor = "S")
+      (match default with
+      | None -> ()
+      | Some child ->
+          let explicit =
+            List.map (fun (constructor, _, _) -> constructor) cases
+          in
+          ConstructorMap.iter
+            (fun constructor _arity ->
+              if
+                constructor <> "Z" && constructor <> "S"
+                && not (List.mem constructor explicit)
+              then
+                install_case constructor (fun fields interface net ->
+                    let net =
+                      List.fold_left
+                        (fun net field -> erase_port field net)
+                        net fields
+                    in
+                    instantiate_switch ctx ~column child preserve interface net))
+            ctx.constructors;
+          install_tree_rules ctx function_name child);
+      let find_child constructor =
+        List.find_map
+          (fun (name, _arity, child) ->
+            if name = constructor then Some child else None)
           cases
-      then (
-        let zero_child =
-          List.find_map
-            (fun (constructor, _, child) ->
-              if constructor = "Z" then Some child else None)
-            cases
-        in
-        let succ_child =
-          List.find_map
-            (fun (constructor, _, child) ->
-              if constructor = "S" then Some child else None)
-            cases
-        in
+      in
+      let zero_child = find_child "Z" in
+      let succ_child = find_child "S" in
+      if zero_child <> None || succ_child <> None then
         Interaction_net.def_rule ctx.rulebook "Nat" symbol
           (fun nat _switch ifcNat ifcSwitch net ->
+            let branch name child fields net =
+              match (child, default) with
+              | Some child, _ ->
+                  instantiate_switch ctx ~fields ~column child preserve ifcSwitch
+                    net
+              | None, Some child ->
+                  instantiate_switch ctx ~column child preserve ifcSwitch net
+              | None, None ->
+                  failwith
+                    ("non-exhaustive Nat match (missing " ^ name ^ " case)")
+            in
             match (nat.Interaction_net.payload, ifcNat) with
             | Interaction_net.PNat n, [] ->
-                if n = 0 then (
-                  match zero_child with
-                  | Some child ->
-                      instantiate_switch_branch ctx child column preserve []
-                        ifcSwitch net
-                  | None ->
-                      failwith "non-exhaustive Nat match (missing zero case)")
-                else (
-                  match succ_child with
-                  | Some child ->
-                      let predecessor, net =
-                        Interaction_net.new_nat (n - 1) net
-                      in
-                      instantiate_switch_branch ctx child column preserve
-                        [ (predecessor, 0) ] ifcSwitch net
-                  | None ->
-                      failwith "non-exhaustive Nat match (missing succ case)")
-            | _ -> assert false))
-
-let install_function_rules ctx spec =
-  ConstructorMap.iter
-    (fun constructor _arity ->
-      if constructor <> "Z" && constructor <> "S" then
-        Interaction_net.def_rule ctx.rulebook constructor spec.name
-          (fun _ctor _switch fields interface net ->
-            let rest_args, output = split_last interface in
-            let first_arg, net = rebuild_constructor constructor fields net in
-            instantiate_tree ctx spec.tree (first_arg :: rest_args) output net))
-    ctx.constructors;
-  install_tree_rules ctx spec.name spec.tree
+                if n = 0 then branch "zero" zero_child [] net
+                else
+                  let predecessor, net =
+                    Interaction_net.new_nat (n - 1) net
+                  in
+                  branch "succ" succ_child [ (predecessor, 0) ] net
+            | _ -> assert false)
 
 let collect_constructor name arity constructors =
   if List.mem name reserved_constructor_names then
@@ -924,6 +991,31 @@ let bind_closure_inputs body names ports net =
     (fun (env, net) name port -> bind_for_body name port body env net)
     (StringMap.empty, net) names ports
 
+let split_apply_interface interface =
+  match List.rev interface with
+  | world_out :: world_in :: output :: reversed_args ->
+      (List.rev reversed_args, output, world_in, world_out)
+  | _ -> invalid_arg "apply interface too short"
+
+let install_primitive_value_rules ctx =
+  List.iter
+    (fun prim ->
+      let value_symbol = Primitives.value_symbol prim in
+      Interaction_net.register_value_symbol ctx.rulebook value_symbol 0;
+      let arity = Primitives.arity prim in
+      Interaction_net.def_rule ctx.rulebook value_symbol
+        (apply_symbol arity)
+        (fun _primitive _apply _ifcPrimitive interface net ->
+          let args, output, world_in, world_out =
+            split_apply_interface interface
+          in
+          let result, world_after, net =
+            build_primitive_operation prim args world_in net
+          in
+          let net = Interaction_net.connect result output net in
+          connect_world world_after world_out net))
+    Primitives.all
+
 let install_closure_rules ctx =
   List.iter
     (fun spec ->
@@ -933,12 +1025,19 @@ let install_closure_rules ctx =
       Interaction_net.def_rule ctx.rulebook symbol
         (apply_symbol (List.length spec.params))
         (fun _closure _apply captures interface net ->
-          let args, output = split_last interface in
+          let args, output, world_in, world_out =
+            split_apply_interface interface
+          in
           let names = spec.captures @ spec.params in
           let ports = captures @ args in
-          let env, net = bind_closure_inputs spec.closure_body names ports net in
-          let result, _env, net = compile_expr ctx env net spec.closure_body in
-          Interaction_net.connect result output net))
+          let env, net =
+            bind_closure_inputs spec.closure_body names ports net
+          in
+          let result, _env, net, body_world =
+            compile_expr ctx env net world_in spec.closure_body
+          in
+          let net = Interaction_net.connect result output net in
+          connect_world body_world world_out net))
     ctx.closures;
   FunctionMap.iter
     (fun name spec ->
@@ -946,8 +1045,10 @@ let install_closure_rules ctx =
       Interaction_net.register_value_symbol ctx.rulebook symbol 0;
       Interaction_net.def_rule ctx.rulebook symbol (apply_symbol spec.arity)
         (fun _closure _apply _ifcClosure interface net ->
-          let args, output = split_last interface in
-          instantiate_tree ctx spec.tree args output net))
+          let args, output, world_in, world_out =
+            split_apply_interface interface
+          in
+          instantiate_tree ctx spec.tree args output world_in world_out net))
     ctx.functions
 
 let build_context type_definitions definitions constructors closures =
@@ -960,7 +1061,10 @@ let build_context type_definitions definitions constructors closures =
         Interaction_net.install_constructor_rules rulebook name arity)
     constructors;
   let ctx = { rulebook; functions; constructors; closures } in
-  FunctionMap.iter (fun _ spec -> install_function_rules ctx spec) functions;
+  install_primitive_value_rules ctx;
+  FunctionMap.iter
+    (fun _ spec -> install_tree_rules ctx spec.name spec.tree)
+    functions;
   install_closure_rules ctx;
   ctx
 
@@ -981,8 +1085,9 @@ let compile program =
     build_context program.Ast.type_definitions program.Ast.definitions constructors
       closures
   in
-  let result_port, env, net =
-    compile_expr ctx StringMap.empty Interaction_net.empty_net program.main
+  let initial_world, net = Interaction_net.new_agent "World" 0 Interaction_net.empty_net in
+  let result_port, env, net, final_world =
+    compile_expr ctx StringMap.empty net (initial_world, 0) program.main
   in
   if not (StringMap.is_empty env) then (
     let names = StringMap.bindings env |> List.map fst |> String.concat ", " in
@@ -990,5 +1095,6 @@ let compile program =
       (Printf.sprintf
          "internal linearity error: unconsumed bindings remain at top level: %s"
          names));
+  let net = erase_port final_world net in
   let root, net = Interaction_net.attach_root result_port net in
   { root; net; rules = ctx.rulebook }
